@@ -9,7 +9,7 @@ Application Windows pour séparer les instruments d'une chanson, puis les écout
 
 ## Télécharger
 
-Prendre `SeparateurDePistes.exe` dans la [dernière version](../../releases/latest). Rien à installer : le placer où on veut et double-cliquer.
+Télécharger [SeparateurDePistes.exe](../../raw/main/SeparateurDePistes.exe) (version 1.4). Rien à installer : le placer où on veut et double-cliquer.
 
 Au premier lancement, Windows peut afficher « Windows a protégé votre ordinateur », parce que l'application n'est pas signée : **Informations complémentaires**, puis **Exécuter quand même**. Ne pas la lancer en administrateur, sinon le glisser-déposer ne fonctionne pas.
 
