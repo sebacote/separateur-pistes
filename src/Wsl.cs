@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 
 /// <summary>Models installed inside WSL (Ubuntu...), seen from Windows as \\wsl.localhost\Ubuntu\home\...</summary>
@@ -13,9 +16,10 @@ static class Wsl
 
     public static string Distribution(string chemin) { return Forme.Match(chemin).Groups[2].Value; }
 
-    /// <summary>\\wsl.localhost\Ubuntu\home\x -> /home/x</summary>
+    /// <summary>\\wsl.localhost\Ubuntu\home\x -> /home/x, and C:\x -> /mnt/c/x</summary>
     public static string Linux(string chemin)
     {
+        if (chemin.Length > 1 && chemin[1] == ':') return "/mnt/" + char.ToLowerInvariant(chemin[0]) + chemin.Substring(2).Replace('\\', '/').TrimEnd('/');
         var suite = Forme.Match(chemin).Groups[3].Value.Replace('\\', '/').TrimEnd('/');
         return suite == "" ? "/" : suite;
     }
@@ -26,7 +30,7 @@ static class Wsl
     }
 
     /// <summary>Installed distributions, read from the registry so that none is started for nothing.</summary>
-    static IEnumerable<string> Distributions()
+    public static IEnumerable<string> Distributions()
     {
         var noms = new List<string>();
         try
@@ -46,6 +50,38 @@ static class Wsl
         catch { }
         return noms;
     }
+
+    /// <summary>Ask Linux itself whether it can run this program.</summary>
+    public static bool Executable(string distribution, string chemin)
+    {
+        try
+        {
+            using (var p = Process.Start(new ProcessStartInfo(Programme, "-d " + distribution + " --exec test -x \"" + chemin + "\"") { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                if (p.WaitForExit(30000)) return p.ExitCode == 0;
+                p.Kill();
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>Z:\DeFormer -> \\wsl.localhost\Ubuntu\...\DeFormer when Z: is a network drive that points into WSL.</summary>
+    static string SansLecteur(string chemin)
+    {
+        if (chemin.Length < 2 || chemin[1] != ':' || Path.DirectorySeparatorChar == '/') return chemin;
+        try
+        {
+            var cible = new StringBuilder(1024);
+            int n = cible.Capacity;
+            if (WNetGetConnection(chemin.Substring(0, 2), cible, ref n) == 0 && Est(cible.ToString())) return cible.ToString().TrimEnd('\\') + chemin.Substring(2);
+        }
+        catch { }
+        return chemin;
+    }
+
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
+    static extern int WNetGetConnection(string lecteur, StringBuilder cible, ref int taille);
 
     static IEnumerable<string> Racines()
     {
@@ -76,7 +112,7 @@ static class Wsl
     {
         var t = (texte ?? "").Trim().Trim('"');
         if (t.Length > 3) t = t.TrimEnd('\\', '/');
-        if (!t.StartsWith("/") && !t.StartsWith("~") || Path.DirectorySeparatorChar == '/') return t;
+        if (!t.StartsWith("/") && !t.StartsWith("~") || Path.DirectorySeparatorChar == '/') return SansLecteur(t);
         var suite = t.TrimStart('~').Replace('/', '\\');
         foreach (var r in Racines())
             foreach (var d in t.StartsWith("~") ? Maisons(r).Select(m => m + suite) : new[] { r + suite })

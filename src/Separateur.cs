@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Séparateur de pistes")]
 [assembly: AssemblyProduct("Séparateur de pistes")]
 [assembly: AssemblyDescription("Interface pour DeFormer et MVSep Mega 53")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
 
 /// <summary>A stem the user can tick: the model's own name, and a French label.</summary>
 class Piste
@@ -135,8 +135,9 @@ public class Reglages
 class Installation
 {
     public string Dossier, Python, Modele, Config, Probleme;
+    public string Distribution;     // WSL distribution that runs this installation, null for Windows itself
 
-    public bool DansWsl { get { return Wsl.Est(Dossier); } }
+    public bool DansWsl { get { return Distribution != null; } }
 
     /// <summary>A path of this installation, as its own Python sees it.</summary>
     public string Chemin(string windows) { return DansWsl && !string.IsNullOrEmpty(windows) ? Wsl.Linux(windows) : windows ?? ""; }
@@ -170,8 +171,21 @@ class Installation
         else if (!Directory.Exists(Path.Combine(i.Dossier, temoin))) i.Probleme = "ce n'est pas le bon dossier";
         else
         {
-            i.Python = i.DansWsl ? Wsl.Linux(Env(i.Dossier)) + "/bin/python" : Path.Combine(Env(i.Dossier), "python.exe");
-            if (i.DansWsl ? !Directory.Exists(Path.Combine(Env(i.Dossier), "bin")) : !File.Exists(i.Python)) i.Probleme = "environnement absent : lancer « pixi install » dans ce dossier";
+            var env = Env(i.Dossier);
+            i.Python = Path.Combine(env, "python.exe");
+            if (Wsl.Est(i.Dossier)) i.Distribution = Wsl.Distribution(i.Dossier);
+            else if (File.Exists(i.Python)) return i;
+            var linux = Wsl.Linux(env) + "/bin/python";
+            if (!i.DansWsl)
+            {
+                // on a Windows disk, but installed from Ubuntu (/mnt/c/...)
+                if (Directory.Exists(Path.Combine(env, "bin"))) i.Distribution = Wsl.Distributions().FirstOrDefault(d => Wsl.Executable(d, linux));
+                if (!i.DansWsl) i.Probleme = "aucun environnement Windows dans .pixi\\envs\\default. Installé dans Ubuntu : choisir le dossier dans \\\\wsl.localhost. Sinon : y lancer « pixi install »";
+            }
+            // what Windows cannot see (a link, a protected folder), Linux may
+            else if (!Directory.Exists(Path.Combine(env, "bin")) && !Wsl.Executable(i.Distribution, linux))
+                i.Probleme = i.Distribution + " ne trouve pas " + linux + " : y lancer « pixi install »";
+            if (i.DansWsl) i.Python = linux;
         }
         return i;
     }
@@ -548,7 +562,7 @@ class Fenetre : Form
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 9.5f);
-        Text = "Séparateur de pistes";
+        Text = "Séparateur de pistes " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
         ClientSize = new Size(1060, 800);
         MinimumSize = new Size(900, 640);
         StartPosition = FormStartPosition.CenterScreen;
@@ -882,7 +896,7 @@ class Fenetre : Form
         Action<Label, Installation> montrer = (l, i) =>
         {
             if (i.Dossier == "") { l.Text = "Non installé"; l.ForeColor = Theme.Attenue; return; }
-            l.Text = i.Probleme == null ? "Prêt" + (i.DansWsl ? " (WSL, " + Wsl.Distribution(i.Dossier) + ")" : "") : "Problème : " + i.Probleme;
+            l.Text = i.Probleme == null ? "Prêt" + (i.DansWsl ? " (WSL, " + i.Distribution + ")" : "") : "Problème : " + i.Probleme;
             l.ForeColor = i.Probleme == null ? Theme.Succes : Theme.Erreur;
         };
         System.Threading.ThreadPool.QueueUserWorkItem(_ =>
@@ -1091,7 +1105,7 @@ class Fenetre : Form
     {
         // inside WSL the engine starts in the current Windows folder, so plain file names are enough
         var p = inst.DansWsl
-            ? new ProcessStartInfo(Wsl.Programme, "-d " + Wsl.Distribution(inst.Dossier) + " --exec " + (inst.Python.Contains(" ") ? "\"" + inst.Python + "\"" : inst.Python) + " -u moteur.py " + Path.GetFileName(json)) { WorkingDirectory = DossierMoteur, RedirectStandardInput = true }
+            ? new ProcessStartInfo(Wsl.Programme, "-d " + inst.Distribution + " --exec " + (inst.Python.Contains(" ") ? "\"" + inst.Python + "\"" : inst.Python) + " -u moteur.py " + Path.GetFileName(json)) { WorkingDirectory = DossierMoteur, RedirectStandardInput = true }
             : new ProcessStartInfo(inst.Python, "-u \"" + Path.Combine(DossierMoteur, "moteur.py") + "\" \"" + json + "\"") { WorkingDirectory = inst.Dossier };
         p.UseShellExecute = false;
         p.CreateNoWindow = p.RedirectStandardOutput = p.RedirectStandardError = true;
@@ -1134,7 +1148,7 @@ class Fenetre : Form
         fatal = finRecue = false;
         index = 0;
         // DeFormer's environment has ffmpeg; it serves both models when they live on the same side
-        var ffmpeg = new[] { new Installation { Dossier = dosDeFormer.Text }, enCours.Inst }.Where(i => i.DansWsl == enCours.Inst.DansWsl && i.Dossier != "").Select(i => i.FFmpeg).FirstOrDefault(f => f != "") ?? "";
+        var ffmpeg = new[] { Installation.DeFormer(dosDeFormer.Text), enCours.Inst }.Where(i => i.Distribution == enCours.Inst.Distribution && i.Python != null).Select(i => i.FFmpeg).FirstOrDefault(f => f != "") ?? "";
         var tache = new Dictionary<string, object>
         {
             { "type", enCours.Type }, { "dossier", enCours.Inst.Chemin(enCours.Inst.Dossier) }, { "modele", enCours.Inst.Chemin(enCours.Inst.Modele) }, { "config", enCours.Inst.Chemin(enCours.Inst.Config) }, { "wsl", enCours.Inst.DansWsl },
