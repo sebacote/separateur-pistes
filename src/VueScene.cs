@@ -11,7 +11,7 @@ class VueScene : Control
     const double Ouverture = 62 * Math.PI / 180;    // half angle of the stage
     const double Proche = 0.34;                     // radius of the front row, 1 being the back wall
 
-    readonly ToolTip bulle = new ToolTip();
+    readonly ToolTip bulle = new ToolTip { UseAnimation = false, UseFading = false };
     List<PisteAudio> pistes = new List<PisteAudio>();
     Mixeur mixeur;
     PisteAudio tenue;

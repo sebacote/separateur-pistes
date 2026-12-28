@@ -80,7 +80,18 @@ git clone https://github.com/ZFTurbo/Music-Source-Separation-Training D:\MSST-Me
 | Deuxième curseur | Gauche ou droite (double-clic : centre) |
 | **×** | Retire la piste du mixage, sans supprimer le fichier |
 
-Dans la carte (sur un nom) et sur la scène : clic pour muet, clic droit pour solo. Partout : Espace pour lecture ou pause, Début, et ← → pour 5 secondes. L'export du mixage tient compte de la scène.
+Dans la carte (sur un nom) et sur la scène : clic pour muet, clic droit pour solo. Partout : Espace pour lecture ou pause, Début, et ← → pour 5 secondes.
+
+### Tempo et hauteur
+
+Sous les boutons de lecture, deux réglettes agissent pendant l'écoute, et l'export en tient compte :
+
+| Réglette | Effet | Molette | Ctrl+molette |
+|---|---|---|---|
+| **Tempo** | De 50 % à 200 %, sans changer les notes | 1 % | 5 % |
+| **Hauteur** | 12 demi-tons de chaque côté, sans changer le tempo | 1 demi-ton | 0,1 |
+
+Double-clic : retour à l'original. La voix garde son timbre, et la batterie n'est jamais transposée.
 
 ### Carte graphique ou processeur
 
@@ -114,6 +125,7 @@ Aucun outil à installer : lancer `compiler.cmd`, qui utilise le compilateur C# 
 | `src/Grille.cs` | Cases à cocher des pistes |
 | `src/Multipiste.cs`, `src/VuePistes.cs` | Page Multipiste et son affichage |
 | `src/Audio.cs` | Lecture FLAC et WAV, mixage, sortie audio, export |
+| `src/Tempo.cs`, `src/Reglette.cs` | Tempo et hauteur en temps réel (vocodeur de phase) et leurs réglettes |
 | `src/MiseAJour.cs` | Mise à jour des modèles |
 | `src/Wsl.cs` | Installations dans WSL |
 | `src/moteur.py` | Lancé dans l'environnement du modèle, fait la séparation |

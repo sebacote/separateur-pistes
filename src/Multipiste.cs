@@ -43,7 +43,9 @@ class Multipiste : Panel
     readonly Button[] boutonsVue;
     readonly CheckBox cbScene = new Case { Text = "Entendre la scène", AutoSize = true, Visible = false };
     readonly BoutonLecture lire = new BoutonLecture { Text = " ", AutoSize = true, Padding = new Padding(6, 1, 6, 1), AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(70, 0), Pause = false };
-    readonly ToolTip bulle = new ToolTip();
+    readonly ToolTip bulle = new ToolTip { UseAnimation = false, UseFading = false };
+    readonly Reglette tempo = new Reglette("Tempo", 50, 200, 100, true, 1, 5, v => v.ToString("0") + " %");
+    readonly Reglette hauteur = new Reglette("Hauteur", -12, 12, 0, false, 1, 0.1, v => v == 0 ? "d'origine" : v.ToString("+0.#;-0.#") + (Math.Abs(v) < 2 ? " demi-ton" : " demi-tons"));
     int choixVue;
     readonly Label temps = new Label { AutoSize = false, Width = 110, Height = 28, TextAlign = ContentAlignment.MiddleCenter };
     readonly Label message = new Label { AutoSize = false, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -76,8 +78,9 @@ class Multipiste : Panel
         bulle.SetToolTip(boutonsVue[1], "Qui joue quand, en un coup d'œil");
         bulle.SetToolTip(boutonsVue[2], "Placer les instruments autour de toi");
         bulle.SetToolTip(cbScene, "Décoche pour comparer avec le mixage d'origine");
-        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -87,8 +90,9 @@ class Multipiste : Panel
             bouton("Réinitialiser", Defaut), exporter, masquer, cbScene, remettre), 0, 1);
         var vues = new Panel { Dock = DockStyle.Fill, Margin = new Padding(3) };
         vues.Controls.AddRange(new Control[] { vue, carte, scene });
-        t.Controls.Add(vues, 0, 2);
-        t.Controls.Add(message, 0, 3);
+        t.Controls.Add(Ligne(tempo, hauteur), 0, 2);
+        t.Controls.Add(vues, 0, 3);
+        t.Controls.Add(message, 0, 4);
         Controls.Add(t);
 
         chansons.Choisi(() => { if (chansons.SelectedItem != null) Charger(((Dossier)chansons.SelectedItem).Chemin); });
@@ -100,6 +104,10 @@ class Multipiste : Panel
         scene.Dire += x => message.Text = x;
         carte.Change += vue.Invalidate;
         scene.Change += vue.Invalidate;
+        tempo.Change += () => { if (mixeur != null) mixeur.Tempo = (float)(tempo.Valeur / 100); };
+        hauteur.Change += () => { if (mixeur != null) mixeur.DemiTons = (float)hauteur.Valeur; };
+        bulle.SetToolTip(tempo, "Ralentit ou accélère sans changer les notes.\nMolette : 1 %.  Ctrl+molette : 5 %.  Double-clic : 100 %.");
+        bulle.SetToolTip(hauteur, "Monte ou baisse les notes sans changer le tempo. La batterie garde son son.\nMolette : 1 demi-ton.  Ctrl+molette : 0,1.  Double-clic : hauteur d'origine.");
         cbScene.CheckedChanged += (s, e) => Placer(cbScene.Checked);
         vue.Retirer += p =>
         {
@@ -339,7 +347,7 @@ class Multipiste : Panel
         masquer.Text = "Masquer les pistes presque vides" + (n > 0 ? " (" + n + ")" : "");
     }
 
-    /// <summary>All volumes at 0 dB and centred; a family mutes the instruments it already contains, so nothing is heard twice.</summary>
+    /// <summary>All volumes at 0 dB and centred, tempo and pitch as recorded; a family mutes the instruments it already contains, so nothing is heard twice.</summary>
     void Defaut()
     {
         var ids = new HashSet<string>(toutes.Select(p => p.Id));
@@ -350,6 +358,8 @@ class Multipiste : Panel
                 foreach (var x in g.Value.Split(' ')) if (ids.Contains(x)) muettes.Add(x);
         Placer(false);
         Regler(p => { p.Solo = false; p.Decibels = p.Pan = 0f; p.Muet = muettes.Contains(p.Id); });
+        tempo.Valeur = 100;
+        hauteur.Valeur = 0;
         VueScene.Installer(toutes);
         Placer(choixVue == 2 && mixeur != null);
         message.Text = muettes.Count > 0 ? "Les pistes déjà comprises dans une famille sont en sourdine (M). Clique sur S pour en écouter une."
@@ -370,6 +380,7 @@ class Multipiste : Panel
     {
         lire.Enabled = mixeur != null && !export;
         exporter.Enabled = mixeur != null;
+        tempo.Enabled = hauteur.Enabled = mixeur != null && !export;
         lire.Pause = mixeur != null && mixeur.Joue;
         exporter.Text = export ? "Annuler l'export" : "Exporter le mixage...";
         double d = mixeur == null ? 0 : mixeur.Taux;

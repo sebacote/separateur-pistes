@@ -378,6 +378,12 @@ class PisteAudio
     }
     public long Position = -1;      // where the reader stands
 
+    static readonly HashSet<string> Voix = new HashSet<string> { "vocals", "vocal", "lead-vocal", "back-vocal" },
+        SansHauteur = new HashSet<string> { "drums", "kick", "snare", "toms", "hh", "tambourine", "triangle", "congas" };
+
+    /// <summary>How the track is treated when tempo or pitch changes. Drums have no note to transpose.</summary>
+    public Famille Famille { get { return Voix.Contains(Id) ? Famille.Voix : SansHauteur.Contains(Id) ? Famille.Percussion : Famille.Melodie; } }
+
     /// <summary>
     /// Nearly empty: soft everywhere, and above the faint noise models leave (-34 dB under the loudest track) for less
     /// than two seconds in all. The highest peak alone would let a single click keep a silent track on screen.
@@ -505,12 +511,18 @@ class Mixeur : IDisposable
     public readonly int Taux;
     public readonly long Longueur;
     public volatile float Volume = 1f;
+    public volatile float Tempo = 1f, DemiTons = 0f;        // 1 and 0: as recorded
     public volatile bool Sature;
     public event Action Fini;
     public string Erreur;
 
     readonly float[] somme = new float[2 * Bloc], lecture = new float[2 * Bloc], envoi = new float[Bloc];
     readonly Salle salle;
+    readonly Etireur etireur;
+
+    /// <summary>Which part of the song each block sent to the sound card holds.</summary>
+    struct Repere { public long Sortie; public double Chanson, Tempo; }
+    readonly List<Repere> reperes = new List<Repere>();
     const int Bloc = 2048;
     long position;
     SortieAudio sortie;
@@ -523,13 +535,25 @@ class Mixeur : IDisposable
         Taux = pistes[0].Lecteur.Taux;
         Longueur = pistes.Max(p => p.Lecteur.Longueur);
         salle = new Salle(Taux);
+        etireur = new Etireur(Mixer);
     }
 
     public bool Joue { get { return fil != null; } }
 
     public long Position
     {
-        get { var s = sortie; return s == null ? position : Math.Min(Longueur, s.Depart + s.Joues); }
+        get
+        {
+            var s = sortie;
+            if (s == null) return position;
+            long joues = s.Joues;
+            lock (reperes)
+            {
+                while (reperes.Count > 1 && reperes[1].Sortie <= joues) reperes.RemoveAt(0);
+                if (reperes.Count == 0) return position;
+                return Math.Max(0, Math.Min(Longueur, (long)(reperes[0].Chanson + (joues - reperes[0].Sortie) * reperes[0].Tempo)));
+            }
+        }
         set
         {
             bool jouait = Joue;
@@ -544,15 +568,21 @@ class Mixeur : IDisposable
     /// <summary>A solo is always heard, even on a muted track.</summary>
     public static bool Audible(PisteAudio p, bool unSolo) { return !p.Cachee && !p.Retiree && (unSolo ? p.Solo : !p.Muet); }
 
-    /// <summary>Mix n frames at position p into `somme`. Gains glide over the block, so mute and solo never click.</summary>
-    void Mixer(long p, int n)
+    double Hauteur { get { return Math.Pow(2, DemiTons / 12.0); } }
+
+    /// <summary>Frames of output still to come at this tempo, at most one block.</summary>
+    int Suite(double tempo) { return (int)Math.Min(Bloc, Math.Ceiling((Longueur - etireur.Position) / tempo)); }
+
+    /// <summary>Mix n frames at position p, one buffer per family. Gains glide over the block, so mute and solo never click.</summary>
+    void Mixer(long p, int n, float[][] familles)
     {
-        Array.Clear(somme, 0, 2 * n);
+        foreach (var f in familles) Array.Clear(f, 0, 2 * n);
         Array.Clear(envoi, 0, n);
         bool unSolo = UnSolo(Pistes), dansSalle = false;
         float grave = 1f - (float)Math.Exp(-2 * Math.PI * 2500 / Taux);
         foreach (var x in Pistes)
         {
+            var somme = familles[(int)x.Famille];
             float recul = x.ReculPasse, reculVise = x.Recul;
             x.ReculPasse = reculVise;
             float[] cible = x.Viser(Audible(x, unSolo)), g = x.Gains;
@@ -588,7 +618,7 @@ class Mixeur : IDisposable
             }
             x.FiltreG = fg; x.FiltreD = fd;
         }
-        salle.Ajouter(envoi, somme, n, dansSalle);
+        salle.Ajouter(envoi, familles[(int)Famille.Melodie], n, dansSalle);
     }
 
     void Reprendre()
@@ -604,7 +634,9 @@ class Mixeur : IDisposable
         Erreur = null;
         arret = false;
         Reprendre();
-        sortie = SortieAudio.Creer(Taux, Bloc, position);
+        etireur.Placer(position);
+        lock (reperes) reperes.Clear();
+        sortie = SortieAudio.Creer(Taux, Bloc);
         fil = new Thread(Boucle) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "mixeur" };
         fil.Start();
     }
@@ -612,14 +644,15 @@ class Mixeur : IDisposable
     void Boucle()
     {
         var s = sortie;
-        long p = position;
+        long envoyes = 0;
         var pcm = new short[2 * Bloc];
         try
         {
-            while (!arret && p < Longueur)
+            while (!arret && etireur.Position < Longueur)
             {
-                int n = (int)Math.Min(Bloc, Longueur - p);
-                Mixer(p, n);
+                double tempo = Tempo, debut = etireur.Position;
+                int n = Suite(tempo);
+                etireur.Lire(somme, n, tempo, Hauteur);
                 float v = Volume;
                 bool trop = false;
                 for (int i = 0; i < 2 * n; i++)
@@ -629,8 +662,9 @@ class Mixeur : IDisposable
                     pcm[i] = (short)(x * 32767f);
                 }
                 if (trop) Sature = true;
+                lock (reperes) reperes.Add(new Repere { Sortie = envoyes, Chanson = debut, Tempo = tempo });
                 if (!s.Ecrire(pcm, n, () => arret)) break;
-                p += n;
+                envoyes += n;
             }
             if (!arret) s.Attendre(() => arret);
         }
@@ -655,9 +689,12 @@ class Mixeur : IDisposable
     public float Exporter(string chemin, Action<double> avance, Func<bool> annule)
     {
         float crete = 0f, gain = 1f;
+        double tempo = Tempo, hauteur = Hauteur;
+        long trames = (long)Math.Ceiling(Longueur / tempo);
         for (int passe = 0; passe < 2; passe++)
         {
             Reprendre();
+            etireur.Placer(0);
             // no fade-in: start each track at its final gain
             bool unSolo = UnSolo(Pistes);
             foreach (var x in Pistes) x.Gains = x.Viser(Audible(x, unSolo));
@@ -669,16 +706,16 @@ class Mixeur : IDisposable
                 {
                     if (crete > 1f) gain = 0.999f / crete;
                     w = new BinaryWriter(new BufferedStream(File.Create(chemin), 1 << 18));
-                    uint taille = (uint)Math.Min(uint.MaxValue - 36, Longueur * 6);
+                    uint taille = (uint)Math.Min(uint.MaxValue - 36, trames * 6);
                     w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + taille); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
                     w.Write(16); w.Write((short)1); w.Write((short)2); w.Write(Taux); w.Write(Taux * 6); w.Write((short)6); w.Write((short)24);
                     w.Write(Encoding.ASCII.GetBytes("data")); w.Write(taille);
                 }
-                for (long p = 0; p < Longueur; p += Bloc)
+                for (long p = 0; p < trames; p += Bloc)
                 {
                     if (annule()) throw new OperationCanceledException();
-                    int n = (int)Math.Min(Bloc, Longueur - p);
-                    Mixer(p, n);
+                    int n = (int)Math.Min(Bloc, trames - p);
+                    etireur.Lire(somme, n, tempo, hauteur);
                     for (int i = 0; i < 2 * n; i++)
                     {
                         float x = somme[i] * v;
@@ -686,7 +723,7 @@ class Mixeur : IDisposable
                         int e = (int)Math.Round(Math.Max(-1f, Math.Min(1f, x * gain)) * 8388607.0);
                         w.Write((byte)e); w.Write((byte)(e >> 8)); w.Write((byte)(e >> 16));
                     }
-                    avance((passe + (double)p / Longueur) / 2);
+                    avance((passe + (double)p / trames) / 2);
                 }
             }
             finally { if (w != null) w.Dispose(); }
@@ -705,19 +742,16 @@ class Mixeur : IDisposable
 /// <summary>16-bit stereo output. Blocks are queued ahead; Joues says how many frames were really heard.</summary>
 abstract class SortieAudio : IDisposable
 {
-    public long Depart;
     public abstract long Joues { get; }
     public abstract bool Ecrire(short[] pcm, int trames, Func<bool> arret);
     public abstract void Attendre(Func<bool> arret);
     public virtual void Reveiller() { }
     public abstract void Dispose();
 
-    public static SortieAudio Creer(int taux, int bloc, long depart)
+    public static SortieAudio Creer(int taux, int bloc)
     {
         var essai = Environment.GetEnvironmentVariable("SEPARATEUR_ESSAI_WAV");
-        var s = string.IsNullOrEmpty(essai) ? (SortieAudio)new SortieWindows(taux, bloc) : new SortieFichier(taux, essai);
-        s.Depart = depart;
-        return s;
+        return string.IsNullOrEmpty(essai) ? (SortieAudio)new SortieWindows(taux, bloc) : new SortieFichier(taux, essai);
     }
 }
 

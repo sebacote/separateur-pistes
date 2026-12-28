@@ -17,7 +17,7 @@ class VuePistes : Control
 
     readonly VScrollBar defil = new VScrollBar { Dock = DockStyle.Right, Visible = false };
     readonly Dictionary<PisteAudio, Image> images = new Dictionary<PisteAudio, Image>();
-    readonly ToolTip bulle = new ToolTip();
+    readonly ToolTip bulle = new ToolTip { UseAnimation = false, UseFading = false };
     List<PisteAudio> pistes = new List<PisteAudio>();
     Mixeur mixeur;
     public event Action<long> Deplacer;

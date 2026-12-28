@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Séparateur de pistes")]
 [assembly: AssemblyProduct("Séparateur de pistes")]
 [assembly: AssemblyDescription("Interface pour DeFormer et MVSep Mega 53")]
-[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
 
 /// <summary>A stem the user can tick: the model's own name, and a French label.</summary>
 class Piste
@@ -530,7 +530,7 @@ class Fenetre : Form
     readonly Voyant voyant = new Voyant { Dock = DockStyle.Fill };
     Button btVerifier, btCorriger, btApercu;
     readonly TableLayoutPanel choix = new TableLayoutPanel();
-    readonly ToolTip bulle = new ToolTip();
+    readonly ToolTip bulle = new ToolTip { UseAnimation = false, UseFading = false };
 
     const string PresqueVide = "presque vide";
     readonly Queue<Travail> file = new Queue<Travail>();

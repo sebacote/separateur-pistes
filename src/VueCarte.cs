@@ -11,7 +11,7 @@ using System.Windows.Forms;
 class VueCarte : Control
 {
     readonly VScrollBar defil = new VScrollBar { Dock = DockStyle.Right, Visible = false };
-    readonly ToolTip bulle = new ToolTip();
+    readonly ToolTip bulle = new ToolTip { UseAnimation = false, UseFading = false };
     List<PisteAudio> pistes = new List<PisteAudio>();
     Mixeur mixeur;
     Bitmap image;
