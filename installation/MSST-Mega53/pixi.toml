@@ -1,0 +1,33 @@
+# Environnement Windows pour MSST (inference BS Roformer) : pixi install, puis pixi run separer "fichier"
+[workspace]
+name = "msst-mega53"
+channels = ["conda-forge"]
+platforms = ["win-64"]
+
+[dependencies]
+python = "3.12.*"
+
+[pypi-dependencies]
+torch = { version = "==2.15.0", index = "https://download.pytorch.org/whl/cu132" }
+torchaudio = { version = "==2.11.1", index = "https://download.pytorch.org/whl/cu132" }
+numpy = ">=2.0"
+pyyaml = "*"
+librosa = "*"
+soundfile = "*"
+matplotlib = "*"
+ml-collections = "*"
+omegaconf = "*"
+pandas = "*"
+requests = "*"
+tqdm = "*"
+filelock = ">=3.12"
+beartype = "*"
+einops = "*"
+packaging = "*"
+rotary-embedding-torch = "*"
+PoPE-pytorch = "*"
+wxpython = "*"
+
+[tasks]
+separer = { cmd = "python separer.py", description = "separer les instruments d'un fichier audio" }
+gui = { cmd = "python gui/gui-wx.py", description = "interface graphique de MSST" }
