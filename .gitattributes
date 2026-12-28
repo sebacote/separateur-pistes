@@ -2,4 +2,3 @@
 *.sh text eol=lf
 *.py text eol=lf
 *.ico binary
-*.exe binary
