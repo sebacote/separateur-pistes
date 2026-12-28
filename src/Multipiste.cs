@@ -7,6 +7,26 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+/// <summary>Play or pause button, with the usual symbols drawn here: no font to depend on.</summary>
+class BoutonLecture : Button
+{
+    bool pause;
+
+    /// <summary>True: a click will pause, so the pause symbol is shown.</summary>
+    public bool Pause { get { return pause; } set { if (pause == value && AccessibleName != null) return; pause = value; AccessibleName = value ? "Pause" : "Lecture"; Invalidate(); } }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        float h = Font.Height * 0.80f, x = Width / 2f, y = Height / 2f;
+        using (var b = new SolidBrush(Enabled ? Theme.Accent : Theme.Attenue))
+            if (pause) { g.FillRectangle(b, x - h * 0.42f, y - h / 2, h * 0.30f, h); g.FillRectangle(b, x + h * 0.12f, y - h / 2, h * 0.30f, h); }
+            else g.FillPolygon(b, new[] { new PointF(x - h * 0.38f, y - h * 0.56f), new PointF(x - h * 0.38f, y + h * 0.56f), new PointF(x + h * 0.56f, y) });
+    }
+}
+
 /// <summary>The « Multipiste » page: song list, transport, tracks, export.</summary>
 class Multipiste : Panel
 {
@@ -17,11 +37,18 @@ class Multipiste : Panel
     }
 
     readonly Liste chansons = new Liste(460);
-    readonly VuePistes vue = new VuePistes { Dock = DockStyle.Fill };
+    readonly VuePistes vue = new VuePistes { Dock = DockStyle.Fill, Margin = new Padding(0) };
+    readonly VueCarte carte = new VueCarte { Dock = DockStyle.Fill, Margin = new Padding(0), Visible = false };
+    readonly VueScene scene = new VueScene { Dock = DockStyle.Fill, Margin = new Padding(0), Visible = false };
+    readonly Button[] boutonsVue;
+    readonly CheckBox cbScene = new Case { Text = "Entendre la scène", AutoSize = true, Visible = false };
+    readonly BoutonLecture lire = new BoutonLecture { Text = " ", AutoSize = true, Padding = new Padding(6, 1, 6, 1), AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(70, 0), Pause = false };
+    readonly ToolTip bulle = new ToolTip();
+    int choixVue;
     readonly Label temps = new Label { AutoSize = false, Width = 110, Height = 28, TextAlign = ContentAlignment.MiddleCenter };
     readonly Label message = new Label { AutoSize = false, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
     readonly CheckBox masquer = new Case { Text = "Masquer les pistes presque vides", AutoSize = true, Checked = true };
-    readonly Button lire, exporter, remettre;
+    readonly Button exporter, remettre;
     readonly System.Windows.Forms.Timer horloge = new System.Windows.Forms.Timer { Interval = 33 };
     readonly Func<IEnumerable<string>> racines;
 
@@ -29,7 +56,7 @@ class Multipiste : Panel
     Mixeur mixeur;
     volatile int generation;            // changes each time another song is opened
     volatile bool annuleExport;
-    bool export;
+    bool export, enCharge;
 
     public Multipiste(Func<IEnumerable<string>> racines, Func<string, Action, Button> bouton)
     {
@@ -37,21 +64,30 @@ class Multipiste : Panel
         Text = "Multipiste";
         Padding = new Padding(8);
         temps.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
-        lire = bouton("Lecture", Basculer);
+        lire.Click += (s, e) => Basculer();
+        bulle.SetToolTip(lire, "Lecture ou pause (Espace)");
         exporter = bouton("Exporter le mixage...", Exporter);
         remettre = bouton("Remettre", () => { foreach (var p in toutes) p.Retiree = false; Filtrer(); });
         remettre.Visible = false;
-        lire.MinimumSize = new Size(100, 0);
+        boutonsVue = new[] { "Pistes", "Carte", "Scène" }.Select((nom, i) => bouton(nom, () => ChoisirVue(i))).ToArray();
+        foreach (var b in boutonsVue) b.Margin = new Padding(0, 3, 0, 3);
+        boutonsVue[0].Margin = new Padding(20, 3, 0, 3);
+        bulle.SetToolTip(boutonsVue[0], "Volumes, gauche et droite, formes d'onde");
+        bulle.SetToolTip(boutonsVue[1], "Qui joue quand, en un coup d'œil");
+        bulle.SetToolTip(boutonsVue[2], "Placer les instruments autour de toi");
+        bulle.SetToolTip(cbScene, "Décoche pour comparer avec le mixage d'origine");
         var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         t.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-        t.Controls.Add(Ligne(new Label { Text = "Chanson :", AutoSize = true }, chansons, bouton("Ouvrir un dossier...", ChoisirDossier)), 0, 0);
+        t.Controls.Add(Ligne(new Label { Text = "Chanson :", AutoSize = true }, chansons, bouton("Ouvrir un dossier...", ChoisirDossier), boutonsVue[0], boutonsVue[1], boutonsVue[2]), 0, 0);
         t.Controls.Add(Ligne(bouton("Début", () => Aller(0)), lire, temps, bouton("Tout entendre", () => Regler(p => { p.Muet = p.Solo = false; })),
-            bouton("Réinitialiser", Defaut), exporter, masquer, remettre), 0, 1);
-        t.Controls.Add(vue, 0, 2);
+            bouton("Réinitialiser", Defaut), exporter, masquer, cbScene, remettre), 0, 1);
+        var vues = new Panel { Dock = DockStyle.Fill, Margin = new Padding(3) };
+        vues.Controls.AddRange(new Control[] { vue, carte, scene });
+        t.Controls.Add(vues, 0, 2);
         t.Controls.Add(message, 0, 3);
         Controls.Add(t);
 
@@ -59,6 +95,12 @@ class Multipiste : Panel
         chansons.DropDown += (s, e) => Lister(null);
         masquer.CheckedChanged += (s, e) => Filtrer();
         vue.Deplacer += Aller;
+        carte.Deplacer += Aller;
+        scene.Activer += () => Placer(true);
+        scene.Dire += x => message.Text = x;
+        carte.Change += vue.Invalidate;
+        scene.Change += vue.Invalidate;
+        cbScene.CheckedChanged += (s, e) => Placer(cbScene.Checked);
         vue.Retirer += p =>
         {
             p.Retiree = true;
@@ -67,9 +109,74 @@ class Multipiste : Panel
             message.Text = "« " + p.Nom + " » est retirée du mixage. Son fichier n'est pas supprimé.";
         };
         horloge.Tick += (s, e) => Tic();
+        bulle.SetToolTip(remettre, "Elles reviennent dans le mixage");
         Afficher();
         message.Text = "Choisis une chanson déjà séparée, ou ouvre un dossier de pistes FLAC ou WAV.";
     }
+
+    // ---- the three views: tracks, map of the song, stage
+
+    void ChoisirVue(int i)
+    {
+        choixVue = i;
+        var vues = new Control[] { vue, carte, scene };
+        vues[i].Visible = true;
+        vues[i].BringToFront();
+        for (int j = 0; j < 3; j++) if (j != i) vues[j].Visible = false;
+        if (i == 2 && mixeur != null) Placer(true);
+        Montrer();
+        Colorer();
+        vues[i].Focus();
+        if (mixeur != null) message.Text = Conseil;
+    }
+
+    string Conseil
+    {
+        get
+        {
+            return choixVue == 0 ? "Espace : lecture ou pause. Ctrl+clic sur S : solo exclusif. Double-clic sur un curseur : retour à la valeur de départ."
+                : choixVue == 1 ? "Plus la bande est vive, plus l'instrument joue fort. Clic dans une bande : s'y rendre. Clic sur un nom : muet. Clic droit : solo."
+                : "Glisse un instrument pour le placer. Clic : muet. Clic droit : solo. Plus il est loin, plus il est doux, feutré et réverbéré.";
+        }
+    }
+
+    public void Colorer()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            var b = boutonsVue[i];
+            b.BackColor = i == choixVue ? Theme.Accent : Theme.Surface;
+            b.ForeColor = i == choixVue ? (Theme.Sombre ? Theme.Fond : Color.White) : Theme.Texte;
+        }
+    }
+
+    /// <summary>Make the placement on the stage heard, or go back to the pan sliders as they were.</summary>
+    void Placer(bool actif)
+    {
+        if (actif != scene.Active)
+        {
+            scene.Active = actif;
+            foreach (var p in toutes)
+                if (actif) { p.PanAvant = p.Pan; p.Pan = p.ScenePan; p.Recul = p.SceneRecul; }
+                else { p.ScenePan = p.Pan; p.SceneRecul = p.Recul; p.Pan = p.PanAvant; p.Recul = 0f; }
+        }
+        if (cbScene.Checked != actif) cbScene.Checked = actif;
+        cbScene.Visible = mixeur != null && (actif || choixVue == 2);
+        scene.Invalidate();
+        vue.Invalidate();
+    }
+
+    /// <summary>Give the same rows and playhead to the three views.</summary>
+    void Montrer()
+    {
+        var liste = toutes.Where(p => !p.Cachee && !p.Retiree).ToList();
+        vue.Montrer(liste, mixeur);
+        carte.Montrer(liste, mixeur);
+        scene.Montrer(liste, mixeur);
+        if (mixeur != null) PlacerTete(mixeur.Position);
+    }
+
+    void PlacerTete(long t) { vue.PlacerTete(t); carte.PlacerTete(t); scene.PlacerTete(t); }
 
     static FlowLayoutPanel Ligne(params Control[] c)
     {
@@ -90,7 +197,7 @@ class Multipiste : Panel
     static string Titre(string dossier)
     {
         var d = new DirectoryInfo(dossier);
-        if (d.Name == "DeFormer" || d.Name == "Mega 53") return d.Parent.Name + "  (" + d.Name + ")";
+        if (d.Name.StartsWith("DeFormer") || d.Name.StartsWith("Mega 53")) return d.Parent.Name + "  (" + d.Name.Replace(" (aperçu)", ", aperçu") + ")";
         return d.Name + (d.Parent == null ? "" : d.Parent.Name == "sortie" ? "  (Mega 53)" : d.Parent.Name == "separated" ? "  (DeFormer)" : "");
     }
 
@@ -98,6 +205,9 @@ class Multipiste : Panel
     {
         try { return Directory.EnumerateFiles(d).Any(EstPiste); } catch { return false; }
     }
+
+    /// <summary>Date of the stems: replacing files does not change the date of their folder.</summary>
+    static DateTime Date(string d) { try { return Directory.EnumerateFiles(d).Where(EstPiste).Select(File.GetLastWriteTime).Max(); } catch { return DateTime.MinValue; } }
 
     /// <summary>Refill the list with every separated song found, most recent first.</summary>
     void Lister(string aChoisir)
@@ -112,7 +222,7 @@ class Multipiste : Panel
             catch { }
         if (choisi != null && !trouves.Contains(choisi) && Contient(choisi)) trouves.Add(choisi);
         chansons.Items.Clear();
-        foreach (var d in trouves.Distinct().OrderByDescending(d => Directory.GetLastWriteTime(d))) chansons.Items.Add(new Dossier { Chemin = d, Titre = Titre(d) });
+        foreach (var d in trouves.Distinct().OrderByDescending(Date)) chansons.Items.Add(new Dossier { Chemin = d, Titre = Titre(d) });
         for (int i = 0; i < chansons.Items.Count; i++) if (((Dossier)chansons.Items[i]).Chemin == choisi) chansons.SelectedIndex = i;
     }
 
@@ -122,7 +232,7 @@ class Multipiste : Panel
     /// <summary>The page has just been shown: offer the latest song if nothing is open yet.</summary>
     public void Entrer()
     {
-        if (mixeur != null || generation > 0) return;
+        if (mixeur != null || enCharge) return;
         Lister(null);
         if (chansons.Items.Count > 0) Charger(((Dossier)chansons.Items[0]).Chemin);
     }
@@ -143,13 +253,15 @@ class Multipiste : Panel
     public void Liberer()
     {
         generation++;
+        enCharge = false;
         annuleExport = true;
         horloge.Stop();
         var m = mixeur;
         mixeur = null;
         if (m != null && !export) m.Dispose();
         toutes = new List<PisteAudio>();
-        vue.Montrer(toutes, null);
+        scene.Active = false;
+        Montrer();
         Afficher();
         chansons.SelectedIndex = -1;
     }
@@ -161,7 +273,7 @@ class Multipiste : Panel
         Lister(dossier);
         int g = generation;
         var ids = Catalogue.DeFormer.Concat(Catalogue.Mega.SelectMany(x => x.Value)).Select(x => x.Id).ToList();
-        bool deformer = Titre(dossier).EndsWith("(DeFormer)");
+        bool deformer = Titre(dossier).Contains("  (DeFormer");
         if (!deformer) ids = Catalogue.Mega.SelectMany(x => x.Value).Select(x => x.Id).ToList();
         List<PisteAudio> pistes;
         try
@@ -174,6 +286,7 @@ class Multipiste : Panel
         }
         catch (Exception e) { message.Text = e.Message; return; }
         int faits = 0;
+        enCharge = true;
         message.Text = "Lecture des pistes...";
         ThreadPool.QueueUserWorkItem(_ =>
         {
@@ -196,6 +309,7 @@ class Multipiste : Panel
 
     void Pretes(List<PisteAudio> pistes)
     {
+        enCharge = false;
         var ok = pistes.Where(p => p.Lecteur != null).ToList();
         int refusees = pistes.Count - ok.Count;
         if (ok.Count > 0)
@@ -207,8 +321,8 @@ class Multipiste : Panel
         toutes = ok;
         mixeur = new Mixeur(toutes);
         mixeur.Fini += () => Poster(FinLecture);
-        Defaut();
         Filtrer();
+        Defaut();
         if (refusees > 0) message.Text = refusees + " fichier(s) ignoré(s) : illisibles ou à une fréquence différente. " + message.Text;
         Afficher();
     }
@@ -216,9 +330,8 @@ class Multipiste : Panel
     void Filtrer()
     {
         float max = toutes.Count == 0 ? 0f : toutes.Max(p => p.Cretes.Max());
-        foreach (var p in toutes) p.Cachee = masquer.Checked && p.Cretes.Max() < 0.02f * max;
-        vue.Montrer(toutes.Where(p => !p.Cachee && !p.Retiree).ToList(), mixeur);
-        if (mixeur != null) vue.PlacerTete(mixeur.Position);
+        foreach (var p in toutes) p.Cachee = masquer.Checked && p.PresqueVide(max);
+        Montrer();
         int n = toutes.Count(p => p.Cachee);
         int r = toutes.Count(p => p.Retiree);
         remettre.Visible = r > 0;
@@ -235,15 +348,20 @@ class Multipiste : Panel
         foreach (var g in Catalogue.Contient)
             if (ids.Contains(g.Key) && !(g.Key == "wind" && muettes.Contains("wind")))
                 foreach (var x in g.Value.Split(' ')) if (ids.Contains(x)) muettes.Add(x);
+        Placer(false);
         Regler(p => { p.Solo = false; p.Decibels = p.Pan = 0f; p.Muet = muettes.Contains(p.Id); });
+        VueScene.Installer(toutes);
+        Placer(choixVue == 2 && mixeur != null);
         message.Text = muettes.Count > 0 ? "Les pistes déjà comprises dans une famille sont en sourdine (M). Clique sur S pour en écouter une."
-                                         : "Espace : lecture ou pause. Ctrl+clic sur S : solo exclusif. Double-clic sur un curseur : retour à la valeur de départ.";
+                                         : Conseil;
     }
 
     void Regler(Action<PisteAudio> a)
     {
         foreach (var p in toutes) a(p);
         vue.Invalidate();
+        carte.Invalidate();
+        scene.Invalidate();
     }
 
     // ---- transport
@@ -252,7 +370,7 @@ class Multipiste : Panel
     {
         lire.Enabled = mixeur != null && !export;
         exporter.Enabled = mixeur != null;
-        lire.Text = mixeur != null && mixeur.Joue ? "Pause" : "Lecture";
+        lire.Pause = mixeur != null && mixeur.Joue;
         exporter.Text = export ? "Annuler l'export" : "Exporter le mixage...";
         double d = mixeur == null ? 0 : mixeur.Taux;
         temps.Text = mixeur == null ? "0:00 / 0:00" : VuePistes.Temps(mixeur.Position / d) + " / " + VuePistes.Temps(mixeur.Longueur / d);
@@ -261,7 +379,7 @@ class Multipiste : Panel
     void Basculer()
     {
         if (mixeur == null || export) return;
-        if (mixeur.Joue) { mixeur.Pause(); horloge.Stop(); }
+        if (mixeur.Joue) { mixeur.Pause(); horloge.Stop(); PlacerTete(mixeur.Position); }
         else
         {
             mixeur.Sature = false;
@@ -275,14 +393,14 @@ class Multipiste : Panel
     {
         if (mixeur == null || export) return;
         try { mixeur.Position = t; } catch (Exception e) { message.Text = e.Message; }
-        vue.PlacerTete(mixeur.Position);
+        PlacerTete(mixeur.Position);
         Afficher();
     }
 
     void Tic()
     {
         if (mixeur == null) return;
-        vue.PlacerTete(mixeur.Position);
+        PlacerTete(mixeur.Position);
         var a = VuePistes.Temps(mixeur.Position / (double)mixeur.Taux) + " / " + VuePistes.Temps(mixeur.Longueur / (double)mixeur.Taux);
         if (temps.Text != a) temps.Text = a;
         if (mixeur.Sature) { mixeur.Sature = false; message.Text = "Le mixage sature : baisse le volume de quelques pistes."; }
@@ -296,7 +414,7 @@ class Multipiste : Panel
         horloge.Stop();
         if (erreur != null) message.Text = "Lecture interrompue : " + erreur;
         else mixeur.Position = 0;
-        vue.PlacerTete(mixeur.Position);
+        PlacerTete(mixeur.Position);
         Afficher();
     }
 
@@ -337,7 +455,7 @@ class Multipiste : Panel
         if (toutes.Any(p => string.Equals(Path.GetFullPath(p.Chemin), Path.GetFullPath(chemin), StringComparison.OrdinalIgnoreCase))) { message.Text = "Choisis un autre nom : ce fichier est une des pistes."; return; }
         export = true;
         annuleExport = false;
-        vue.Enabled = chansons.Enabled = masquer.Enabled = false;
+        vue.Enabled = carte.Enabled = scene.Enabled = cbScene.Enabled = chansons.Enabled = masquer.Enabled = false;
         Afficher();
         var m = mixeur;
         ThreadPool.QueueUserWorkItem(_ =>
@@ -354,7 +472,7 @@ class Multipiste : Panel
             Poster(() =>
             {
                 export = false;
-                vue.Enabled = chansons.Enabled = masquer.Enabled = true;
+                vue.Enabled = carte.Enabled = scene.Enabled = cbScene.Enabled = chansons.Enabled = masquer.Enabled = true;
                 if (mixeur != m) m.Dispose();       // closed while exporting
                 else message.Text = resultat;
                 Afficher();

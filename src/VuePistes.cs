@@ -186,7 +186,7 @@ class VuePistes : Control
 
     // ---- drawing
 
-    static Color Teinte(int i)
+    public static Color Teinte(int i)
     {
         // well separated hues, same visual weight
         double h = (210 + i * 137.508) % 360 / 60, s = Theme.Sombre ? 0.55 : 0.70, v = Theme.Sombre ? 0.92 : 0.72;
@@ -196,6 +196,26 @@ class VuePistes : Control
     }
 
     public static string Temps(double s) { return (int)s / 60 + ":" + ((int)s % 60).ToString("00"); }
+
+    /// <summary>Time ruler, shared with the map of the song.</summary>
+    public static void Graduer(Graphics g, Font police, float k, Mixeur mixeur, int marge, int largeur, int regle, int w, int h)
+    {
+        using (var bord = new Pen(Theme.Bord))
+        using (var f = new SolidBrush(Theme.Fond))
+        {
+            g.FillRectangle(f, 0, 0, w, regle);
+            double duree = mixeur.Longueur / (double)mixeur.Taux, pas = new[] { 1.0, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800 }.FirstOrDefault(q => q / duree * largeur > 70 * k);
+            if (pas == 0) pas = 3600;
+            for (double t = 0; t < duree; t += pas)
+            {
+                int x = marge + (int)(t / duree * largeur);
+                g.DrawLine(bord, x, regle / 2, x, regle);
+                TextRenderer.DrawText(g, Temps(t), police, new Point(x + 2, (int)(2 * k)), Theme.Attenue, TextFormatFlags.NoPadding);
+            }
+            g.DrawLine(bord, 0, regle, w, regle);
+            g.DrawLine(bord, marge - 1, 0, marge - 1, h);
+        }
+    }
 
     /// <summary>Waveform picture of a track, written straight into pixels: much faster than one drawing call per column.</summary>
     Bitmap Onde(PisteAudio p, Color teinte)
@@ -296,19 +316,8 @@ class VuePistes : Control
                 g.DrawLine(bord, 0, l.Bottom, Marge + Largeur, l.Bottom);
             }
 
-            // ruler, drawn last so that scrolled rows pass under it
-            using (var f = new SolidBrush(Theme.Fond)) g.FillRectangle(f, 0, 0, Width, Regle);
-            double duree = mixeur.Longueur / (double)mixeur.Taux, pas = new[] { 1.0, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800 }.FirstOrDefault(q => q / duree * Largeur > 70 * K);
-            if (pas == 0) pas = 3600;
-            for (double t = 0; t < duree; t += pas)
-            {
-                int x = Marge + (int)(t / duree * Largeur);
-                g.DrawLine(bord, x, Regle / 2, x, Regle);
-                TextRenderer.DrawText(g, Temps(t), Font, new Point(x + 2, (int)(2 * K)), Theme.Attenue, TextFormatFlags.NoPadding);
-            }
-            g.DrawLine(bord, 0, Regle, Width, Regle);
-            g.DrawLine(bord, Marge - 1, 0, Marge - 1, Height);
         }
+        Graduer(g, Font, K, mixeur, Marge, Largeur, Regle, Width, Height);      // last, so that scrolled rows pass under it
         if (pistes.Count == 0) TextRenderer.DrawText(g, "Toutes les pistes sont masquées ou retirées.", Font, new Point((int)(12 * K), Regle + (int)(12 * K)), Theme.Attenue);
         int xt = X(teteGlissee >= 0 ? teteGlissee : tete);
         using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, xt - 1, 0, 2, Height);

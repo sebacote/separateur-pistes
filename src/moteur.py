@@ -309,6 +309,24 @@ class Mega:
         return sortie, taux
 
 
+def extrait(mix, sr, secondes):
+    """The loudest passage of the song: that is where the most instruments play. Returns (audio, start in seconds)."""
+    import numpy as np
+    n = int(secondes * sr)
+    if mix.shape[-1] <= n + sr:
+        return mix, 0.0
+    pas = sr // 2
+    energie = np.add.reduceat(np.square(mix, dtype=np.float64).sum(0), np.arange(0, mix.shape[-1], pas))
+    cumul = np.concatenate([[0.0], np.cumsum(energie)])
+    k = n // pas
+    debut = min(int(np.argmax(cumul[k:] - cumul[:-k])) * pas, mix.shape[-1] - n)
+    x = mix[:, debut:debut + n].copy()
+    fondu = np.linspace(0, 1, sr // 50, dtype=x.dtype)      # no click where the song was cut
+    x[:, :len(fondu)] *= fondu
+    x[:, -len(fondu):] *= fondu[::-1]
+    return x, debut / sr
+
+
 def noms_dossiers(fichiers):
     """One folder name per song: no trailing dot or space (Windows), " (2)" when two songs share a name."""
     from pathlib import PureWindowsPath
@@ -359,6 +377,10 @@ def main():
         debut = time.time()
         try:
             mix, sr = lire(vers_linux(fichier) if wsl else fichier, tache.get("ffmpeg"))
+            if tache.get("apercu"):
+                mix, depart = extrait(mix, sr, tache["apercu"])
+                fin = depart + mix.shape[-1] / sr
+                dire("info", texte=f"Aperçu : de {int(depart) // 60}:{int(depart) % 60:02d} à {int(fin) // 60}:{int(fin) % 60:02d}, le passage le plus fourni.")
             pistes, taux = modele.separer(mix, sr)
             dire("etat", texte="Écriture des pistes...")
             suite = [noms[i], tache["sous_dossier"]]

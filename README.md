@@ -33,6 +33,10 @@ pixi install
 pixi exec --spec huggingface_hub hf download facebook/DeFormer deformer_m.pt --local-dir .
 ```
 
+### Dans Windows, automatiquement
+
+**Réglages**, puis **Installer...** à côté du modèle. L'application télécharge le code officiel, Python, PyTorch et le modèle (de 5 à 30 minutes, 10 Go libres). On peut annuler et reprendre. Les deux sections suivantes décrivent la même chose à la main.
+
 ### DeFormer dans Windows
 
 DeFormer ne prévoit que Linux et macOS. Après le `git clone`, modifier son `pixi.toml` :
@@ -59,17 +63,24 @@ git clone https://github.com/ZFTurbo/Music-Source-Separation-Training D:\MSST-Me
 
 ## Utilisation
 
-1. **Séparer** : glisser les chansons, cocher le modèle et les pistes, puis **Séparer**.
+1. **Séparer** : glisser les chansons, cocher le modèle et les pistes, puis **Séparer**. **Aperçu 20 s** sépare seulement le passage le plus fourni et l'ouvre dans le multipiste.
 2. **Résultats** : écouter une piste, ou la glisser vers Audition ou un dossier.
-3. **Multipiste** : tout écouter ensemble et mixer.
+3. **Multipiste** : tout écouter ensemble et mixer, avec trois vues.
 
-| Dans le multipiste | Effet |
+| Vue | Ce qu'elle montre |
+|---|---|
+| **Pistes** | Volumes, gauche et droite, formes d'onde |
+| **Carte** | Quel instrument joue à quel moment. Clic dans une bande : s'y rendre |
+| **Scène** | Les instruments placés autour de soi, à glisser. Plus loin : plus doux, plus feutré, plus réverbéré. Décocher **Entendre la scène** pour comparer |
+
+| Dans la vue Pistes | Effet |
 |---|---|
 | **M** / **S** | Muet / solo (Ctrl+clic sur S : solo exclusif) |
 | Premier curseur | Volume (double-clic : 0 dB) |
 | Deuxième curseur | Gauche ou droite (double-clic : centre) |
 | **×** | Retire la piste du mixage, sans supprimer le fichier |
-| Espace, Début, ← → | Lecture ou pause, retour au début, 5 secondes |
+
+Dans la carte (sur un nom) et sur la scène : clic pour muet, clic droit pour solo. Partout : Espace pour lecture ou pause, Début, et ← → pour 5 secondes. L'export du mixage tient compte de la scène.
 
 ### Carte graphique ou processeur
 
@@ -83,9 +94,11 @@ La bande au bas de la page **Séparer** indique qui fait le calcul, avec des jau
 
 **Vérifier** fait travailler la carte quelques secondes, sans séparer de chanson.
 
-### Mises à jour des modèles
+### Mises à jour
 
 Les modèles se mettent à jour automatiquement (option dans **Réglages**). Un nouveau modèle est vérifié et essayé avant d'être installé, et l'ancien est conservé.
+
+Pour l'application, **Réglages** offre **Vérifier** et **Page des versions**. La vérification automatique ne fonctionne que si le dépôt est public.
 
 ## Compiler
 
@@ -94,6 +107,9 @@ Aucun outil à installer : lancer `compiler.cmd`, qui utilise le compilateur C# 
 | Fichier | Rôle |
 |---|---|
 | `src/Separateur.cs` | Fenêtre principale, réglages, lancement des modèles |
+| `src/VueCarte.cs`, `src/VueScene.cs` | Carte de la chanson et scène |
+| `src/Installeur.cs` | Installation des modèles dans Windows, mise à jour de l'application |
+| `installation/` | Versions exactes installées par l'application |
 | `src/Voyant.cs` | Voyant et jauges : carte graphique ou processeur |
 | `src/Grille.cs` | Cases à cocher des pistes |
 | `src/Multipiste.cs`, `src/VuePistes.cs` | Page Multipiste et son affichage |

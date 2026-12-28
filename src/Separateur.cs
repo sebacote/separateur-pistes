@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Séparateur de pistes")]
 [assembly: AssemblyProduct("Séparateur de pistes")]
 [assembly: AssemblyDescription("Interface pour DeFormer et MVSep Mega 53")]
-[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
 
 /// <summary>A stem the user can tick: the model's own name, and a French label.</summary>
 class Piste
@@ -528,7 +528,7 @@ class Fenetre : Form
     readonly TextBox dosDeFormer = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right }, dosMega = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right };
     readonly Label etatDeFormer = new Label { AutoSize = true }, etatMega = new Label { AutoSize = true };
     readonly Voyant voyant = new Voyant { Dock = DockStyle.Fill };
-    Button btVerifier, btCorriger;
+    Button btVerifier, btCorriger, btApercu;
     readonly TableLayoutPanel choix = new TableLayoutPanel();
     readonly ToolTip bulle = new ToolTip();
 
@@ -538,7 +538,8 @@ class Fenetre : Form
     string sortieChoisie, formatChoisi;
     Process processus;
     Travail enCours;
-    bool annule, remplit, fatal, finRecue;
+    bool annule, remplit, fatal, finRecue, apercu;
+    string dernierDossier;
     int nbTravaux, travauxFinis, index, nbErreurs, nbReussis;
     DateTime debutFichier;
 
@@ -596,7 +597,7 @@ class Fenetre : Form
         {
             DateTime d;
             bool recent = DateTime.TryParse(reglages.DerniereVerification, out d) && (DateTime.Now - d).TotalHours < 24;
-            ChercherDansWsl(() => { if (reglages.MajAuto && !recent) MettreAJour(); });
+            ChercherDansWsl(() => { if (reglages.MajAuto && !recent) { ChercherApp(false); MettreAJour(); } });
         };
     }
 
@@ -607,7 +608,7 @@ class Fenetre : Form
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.RowStyles.Add(new RowStyle(SizeType.Absolute, 152));
         t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 178));
+        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 183));
         t.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
 
         // 1. files
@@ -671,7 +672,7 @@ class Fenetre : Form
         // 3. output and start
         var g3 = new Cadre { Text = "3. Sortie", Dock = DockStyle.Fill, Padding = new Padding(8) };
         var t3 = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 5 };
-        foreach (var h in new[] { 38, 32, 32, 28 }) t3.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
+        foreach (var h in new[] { 38, 37, 32, 28 }) t3.RowStyles.Add(new RowStyle(SizeType.Absolute, h));
         t3.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         t3.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         t3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -681,6 +682,11 @@ class Fenetre : Form
         t3.Controls.Add(Bouton("Parcourir...", () => Parcourir(sortie)), 2, 0);
         t3.Controls.Add(new Label { Text = "Format :", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
         t3.Controls.Add(Rangee(rbFlac, rbWav), 1, 1);
+        btApercu = Bouton("Aperçu 20 s", () => Demarrer(true));
+        btApercu.Margin = new Padding(3, 1, 3, 1);
+        btApercu.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        bulle.SetToolTip(btApercu, "Sépare seulement les 20 secondes les plus fournies, puis les ouvre dans le multipiste");
+        t3.Controls.Add(btApercu, 2, 1);
         t3.Controls.Add(barre, 0, 2);
         t3.SetColumnSpan(barre, 2);
         t3.Controls.Add(go, 2, 2);
@@ -688,7 +694,7 @@ class Fenetre : Form
         t3.Controls.Add(etat, 0, 3);
         t3.SetColumnSpan(etat, 2);
         go.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
-        go.Click += (s, e) => { if (processus == null) Demarrer(); else Annuler(); };
+        go.Click += (s, e) => { if (processus == null) Demarrer(false); else Annuler(); };
         bulle.SetToolTip(rbFlac, "24 bits, fichiers plus légers");
         bulle.SetToolTip(rbWav, "Fichiers plus lourds, compatibles avec tous les logiciels audio");
         g3.Controls.Add(t3);
@@ -725,7 +731,7 @@ class Fenetre : Form
         t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         resultats.Columns.Add("Piste", 210);
         resultats.Columns.Add("Chanson", 300);
-        resultats.Columns.Add("Modèle", 110);
+        resultats.Columns.Add("Modèle", 160);
         resultats.Columns.Add("Niveau", 100, HorizontalAlignment.Right);
         resultats.Columns.Add("Fichier", 260);
         resultats.OwnerDraw = true;
@@ -776,6 +782,13 @@ class Fenetre : Form
             t.Controls.Add(boite, 1, r);
             t.Controls.Add(Bouton("Parcourir...", () => { Parcourir(boite); Verifier(); }), 2, r);
             t.Controls.Add(x.Item3, 1, r + 1);
+            bool deformer = boite == dosDeFormer;
+            var b = Bouton("Installer...", () => { if (installeur == null) Installer(deformer); else installeur.Annuler(); });
+            b.Visible = false;
+            b.Margin = new Padding(3, 0, 3, 14);
+            bulle.SetToolTip(b, "Facultatif : télécharge et installe tout ce qu'il faut dans Windows");
+            btInstaller[deformer ? 0 : 1] = b;
+            t.Controls.Add(b, 2, r + 1);
             x.Item3.Margin = new Padding(3, 0, 3, 14);
             boite.Leave += (s, e) => Verifier();
             r += 2;
@@ -796,8 +809,130 @@ class Fenetre : Form
         t.Controls.Add(Rangee(boutonMaj), 1, r + 2);
         t.Controls.Add(etatMaj, 1, r + 3);
         cbMaj.CheckedChanged += (s, e) => { if (!remplit) Sauver(); };
+        btApp = Bouton("Vérifier", () => { if (nouvelleApp == null) ChercherApp(true); else InstallerApp(); });
+        t.Controls.Add(new Label { Text = "Application :", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 18, 3, 3) }, 0, r + 4);
+        var ligneApp = Rangee(btApp, Bouton("Page des versions", () => Lancer(MajApplication.Page, "")));
+        ligneApp.Margin = new Padding(0, 15, 0, 0);
+        t.Controls.Add(ligneApp, 1, r + 4);
+        t.Controls.Add(etatApp, 1, r + 5);
         page.Controls.Add(t);
         return page;
+    }
+
+    // ------------------------------------------------------------------ optional installation of a model
+
+    readonly Button[] btInstaller = new Button[2];
+    Installeur installeur;
+
+    void Installer(bool deformer)
+    {
+        string nom = deformer ? "DeFormer" : "Mega 53", choisi = null;
+        using (var f = new Form { Text = "Installer " + nom, Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(14) })
+        {
+            int large = Font.Height * 34;
+            var t = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2 };
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var texte = new Label { AutoSize = true, MaximumSize = new Size(large, 0), Margin = new Padding(3, 3, 3, 14), Text =
+                "L'application va installer " + nom + " dans Windows, sans WSL ni ligne de commande :\n\n"
+                + "  •  le code officiel, à la version essayée avec cette application\n  •  Python et PyTorch, avec l'outil Pixi (environ 4 Go)\n  •  le modèle (" + (deformer ? "0,6" : "1,4") + " Go)\n\n"
+                + "Compte de 5 à 30 minutes selon ta connexion, et 10 Go libres. Il faut une carte NVIDIA avec un pilote récent. "
+                + "Tu peux annuler, puis reprendre plus tard."
+                + (deformer ? "\n\nLicence de DeFormer : CC-BY-NC 4.0, usage non commercial seulement." : "") };
+            t.Controls.Add(texte, 0, 0);
+            t.SetColumnSpan(texte, 2);
+            var boite = new TextBox { Text = Installeur.Proposer(deformer), Width = large - 110, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+            t.Controls.Add(boite, 0, 1);
+            t.Controls.Add(Bouton("Parcourir...", () => { Parcourir(boite); }), 1, 1);
+            var refus = new Label { AutoSize = true, MaximumSize = new Size(large, 0), Margin = new Padding(3, 6, 3, 6), Text = " " };
+            t.Controls.Add(refus, 0, 2);
+            t.SetColumnSpan(refus, 2);
+            var ok = Bouton("Installer", () => { refus.Text = Installeur.Refus(deformer, boite.Text.Trim()) ?? ""; if (refus.Text == "") { choisi = boite.Text.Trim(); f.DialogResult = DialogResult.OK; } });
+            var non = Bouton("Annuler", () => f.DialogResult = DialogResult.Cancel);
+            var rangee = Rangee(ok, non);
+            t.Controls.Add(rangee, 0, 3);
+            t.SetColumnSpan(rangee, 2);
+            f.Controls.Add(t);
+            f.AcceptButton = ok;
+            f.CancelButton = non;
+            Theme.Appliquer(f);
+            refus.ForeColor = Theme.Erreur;
+            if (f.ShowDialog(this) != DialogResult.OK) return;
+        }
+        var zone = deformer ? etatDeFormer : etatMega;
+        var ici = installeur = new Installeur(deformer, choisi, x => Poster(() => { if (installeur != null) zone.Text = x; }), x => Poster(() => Noter(x)));
+        zone.ForeColor = Theme.Texte;
+        zone.Text = "Préparation...";
+        btInstaller[deformer ? 0 : 1].Text = "Annuler";
+        btInstaller[deformer ? 1 : 0].Enabled = false;
+        Noter("=== Installation de " + nom + " dans " + choisi);
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            string probleme = null;
+            try { ici.Lancer(); }
+            catch (OperationCanceledException) { probleme = ""; }
+            catch (Exception e) { probleme = e.Message; Poster(() => Noter(e.ToString())); }
+            Poster(() =>
+            {
+                installeur = null;
+                btInstaller[0].Text = btInstaller[1].Text = "Installer...";
+                btInstaller[0].Enabled = btInstaller[1].Enabled = true;
+                if (probleme == null) (deformer ? dosDeFormer : dosMega).Text = choisi;
+                Verifier();
+                Sauver();
+                if (probleme == null) Refuser(nom + " est installé dans " + choisi + ".");
+                else if (probleme != "") Refuser("L'installation de " + nom + " n'a pas abouti.\n\n" + probleme + "\n\nClique de nouveau sur « Installer... » avec le même dossier : elle reprendra où elle s'est arrêtée. Les détails sont dans l'onglet Journal.");
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ the application itself
+
+    Button btApp;
+    readonly Label etatApp = new Label { AutoSize = true, Text = "" };
+    MajApplication nouvelleApp;
+
+    void ChercherApp(bool demande)
+    {
+        btApp.Enabled = false;
+        if (demande) etatApp.Text = "Vérification...";
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            MajApplication m = null;
+            string bilan;
+            try { m = MajApplication.Chercher(); bilan = m == null ? "À jour." : "La version " + m.Version + " est disponible."; }
+            catch (UnauthorizedAccessException) { bilan = "Le dépôt est privé : l'application ne peut pas vérifier seule. Ouvre la page des versions, connecté à GitHub."; }
+            catch (Exception e) { bilan = "Vérification impossible : " + e.Message; }
+            Poster(() =>
+            {
+                btApp.Enabled = true;
+                nouvelleApp = m;
+                btApp.Text = m == null ? "Vérifier" : "Installer la version " + m.Version;
+                if (demande || m != null) etatApp.Text = bilan;
+                if (m != null) Noter("Application : " + bilan + " Voir l'onglet Réglages.");
+            });
+        });
+    }
+
+    void InstallerApp()
+    {
+        if (processus != null || installeur != null || maj != null) { Refuser("Attends la fin du travail en cours."); return; }
+        btApp.Enabled = false;
+        var m = nouvelleApp;
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            string probleme = null;
+            try { m.Installer(x => Poster(() => etatApp.Text = x), x => Poster(() => Noter(x)), () => false); }
+            catch (Exception e) { probleme = e.Message; }
+            Poster(() =>
+            {
+                btApp.Enabled = true;
+                if (probleme != null) { etatApp.Text = "Mise à jour impossible : " + probleme; return; }
+                Sauver();
+                Close();
+                MajApplication.Relancer();
+            });
+        });
     }
 
     // ------------------------------------------------------------------ model updates
@@ -868,6 +1003,7 @@ class Fenetre : Form
         SuspendLayout();
         Theme.Appliquer(this);
         onglets.Colorer();
+        multipiste.Colorer();
         doublons.ForeColor = Theme.Alerte;
         go.BackColor = Theme.Accent;
         go.ForeColor = Theme.Sombre ? Theme.Fond : Color.White;
@@ -1032,6 +1168,8 @@ class Fenetre : Form
         string a = dosDeFormer.Text, b = dosMega.Text;
         Action<Label, Installation> montrer = (l, i) =>
         {
+            if (installeur != null) return;     // the label shows its progress
+            btInstaller[l == etatDeFormer ? 0 : 1].Visible = i.Probleme != null || i.DansWsl;
             if (i.Dossier == "") { l.Text = "Non installé"; l.ForeColor = Theme.Attenue; return; }
             l.Text = i.Probleme == null ? "Prêt" + (i.DansWsl ? " (WSL, " + i.Distribution + ")" : "") : "Problème : " + i.Probleme;
             l.ForeColor = i.Probleme == null ? Theme.Succes : Theme.Erreur;
@@ -1107,6 +1245,7 @@ class Fenetre : Form
         doublons.Text = notes.Count == 0 ? "" : (notes.Count > 2 ? "Plusieurs pistes cochées se recoupent (une famille et ses instruments)." : string.Join(" ", notes))
                         + " C'est permis, mais ne les mixe pas ensemble.";
         if (processus != null) btVerifier.Enabled = false; else if (controle == null) btVerifier.Enabled = true;
+        btApercu.Enabled = libre;
         go.Text = processus == null ? "Séparer" : "Annuler";
     }
 
@@ -1194,8 +1333,9 @@ class Fenetre : Form
 
     void Refuser(string texte) { MessageBox.Show(this, texte, Text, MessageBoxButtons.OK, MessageBoxIcon.Information); }
 
-    void Demarrer()
+    void Demarrer(bool extrait)
     {
+        if (processus != null) return;
         file.Clear();
         if (maj != null && maj.Installe) { Refuser("Une nouvelle version d'un modèle est en cours d'installation. Réessaie dans une minute."); return; }
         if (fichiers.Items.Count == 0) { Refuser("Ajoute au moins une chanson."); return; }
@@ -1221,6 +1361,8 @@ class Fenetre : Form
         aTraiter = fichiers.Items.Cast<string>().ToList();
         sortieChoisie = sortie.Text;
         formatChoisi = rbWav.Checked ? "wav" : "flac";
+        apercu = extrait;
+        dernierDossier = null;
         nbTravaux = file.Count;
         travauxFinis = nbErreurs = nbReussis = index = 0;
         annule = false;
@@ -1295,7 +1437,7 @@ class Fenetre : Form
         var tache = new Dictionary<string, object>
         {
             { "type", enCours.Type }, { "dossier", enCours.Inst.Chemin(enCours.Inst.Dossier) }, { "modele", enCours.Inst.Chemin(enCours.Inst.Modele) }, { "config", enCours.Inst.Chemin(enCours.Inst.Config) }, { "wsl", enCours.Inst.DansWsl },
-            { "pistes", enCours.Pistes }, { "fichiers", aTraiter }, { "sortie", sortieChoisie }, { "sous_dossier", enCours.Titre },
+            { "pistes", enCours.Pistes }, { "fichiers", aTraiter }, { "sortie", sortieChoisie }, { "sous_dossier", enCours.Titre + (apercu ? " (aperçu)" : "") }, { "apercu", apercu ? 20 : 0 },
             { "format", formatChoisi }, { "ffmpeg", ffmpeg },
         };
         var json = Path.Combine(DossierMoteur, "tache.json");
@@ -1367,6 +1509,7 @@ class Fenetre : Form
             case "piste": AjouterResultat((string)m["nom"], (string)m["chemin"], Convert.ToDouble(m["niveau"])); break;
             case "termine":
                 nbReussis++;
+                dernierDossier = (string)m["dossier"];
                 Avancer(1);
                 Noter("Terminé en " + Duree(Convert.ToDouble(m["secondes"])) + " : " + m["dossier"]);
                 break;
@@ -1401,7 +1544,7 @@ class Fenetre : Form
         // a second run replaces the file, so replace its row too
         foreach (var vieux in resultats.Items.Cast<ListViewItem>().Where(i => (string)i.Tag == chemin).ToArray()) resultats.Items.Remove(vieux);
         bool vide = niveau < -40;
-        var ligne = new ListViewItem(new[] { Catalogue.Nom(id, enCours.Type == "deformer"), Path.GetFileName(aTraiter[index]), enCours.Titre, vide ? PresqueVide : niveau.ToString("0.0") + " dB", Path.GetFileName(chemin) }) { Tag = chemin };
+        var ligne = new ListViewItem(new[] { Catalogue.Nom(id, enCours.Type == "deformer"), Path.GetFileName(aTraiter[index]), enCours.Titre + (apercu ? " (aperçu)" : ""), vide ? PresqueVide : niveau.ToString("0.0") + " dB", Path.GetFileName(chemin) }) { Tag = chemin };
         ligne.ForeColor = vide ? Theme.Attenue : Theme.Texte;
         resultats.Items.Add(ligne);
     }
@@ -1439,7 +1582,13 @@ class Fenetre : Form
         if (nbErreurs == 0) barre.Value = 1000;
         etat.Text = nbErreurs == 0 ? "Terminé. Les pistes sont dans " + sortieChoisie
             : (nbReussis > 0 ? "Terminé, mais avec " : "Échec : ") + nbErreurs + (nbErreurs > 1 ? " erreurs" : " erreur") + ". Voir l'onglet Journal.";
-        if (nbReussis > 0) onglets.SelectedIndex = PageResultats;
+        if (apercu && dernierDossier != null)
+        {
+            etat.Text = "Aperçu prêt. Clique sur « Séparer » pour la chanson complète.";
+            multipiste.Ouvrir(dernierDossier);
+            onglets.SelectedIndex = PageMultipiste;
+        }
+        else if (nbReussis > 0) onglets.SelectedIndex = PageResultats;
     }
 
     void Fermeture(object s, FormClosingEventArgs e)
@@ -1454,6 +1603,7 @@ class Fenetre : Form
             if (p != null) Tuer(p);
         }
         multipiste.Liberer();
+        if (installeur != null) installeur.Annuler();
         numeroControle++;
         ArreterControle();
         if (maj != null) maj.Annuler();
@@ -1471,6 +1621,7 @@ class Fenetre : Form
         try { SetProcessDPIAware(); } catch { }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        MajApplication.Nettoyer();
         Application.Run(new Fenetre(args));
     }
 }

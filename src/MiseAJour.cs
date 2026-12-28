@@ -11,6 +11,79 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 
+/// <summary>A file to download, with what is known of it.</summary>
+class Fichier
+{
+    public string Url, Sha, Cible;
+    public long Taille;
+    public string Partiel { get { return Cible + ".part"; } }
+
+    /// <summary>From an asset of a GitHub release.</summary>
+    public static Fichier Piece(Dictionary<string, object> a, string cible)
+    {
+        object d;
+        var sha = a.TryGetValue("digest", out d) && d is string && ((string)d).StartsWith("sha256:") ? ((string)d).Substring(7).ToLowerInvariant() : null;
+        return new Fichier { Url = (string)a["browser_download_url"], Sha = sha, Taille = Convert.ToInt64(a["size"]), Cible = cible };
+    }
+
+    /// <summary>Download to `Partiel` and check size and SHA-256. Nothing else is touched.</summary>
+    public void Telecharger(Action<string> etat, Action<string> noter, Func<bool> annule)
+    {
+        var nom = Path.GetFileName(Cible);
+        noter("Téléchargement : " + Url);
+        using (var reponse = Reseau.Demande(Url).GetResponse())
+        using (var entree = reponse.GetResponseStream())
+        using (var sortie = File.Create(Partiel))
+        using (var sha = SHA256.Create())
+        {
+            var t = new byte[1 << 18];
+            long total = 0;
+            int n, dernier = -1;
+            while ((n = entree.Read(t, 0, t.Length)) > 0)
+            {
+                if (annule()) throw new OperationCanceledException();
+                sortie.Write(t, 0, n);
+                sha.TransformBlock(t, 0, n, null, 0);
+                total += n;
+                if (total > Taille) break;
+                int k = (int)(100 * total / Math.Max(1, Taille));
+                if (k != dernier && Taille > 1 << 20) { dernier = k; etat("Téléchargement de " + nom + " : " + k + " % de " + (Taille >> 20) + " Mo"); }
+            }
+            sha.TransformFinalBlock(t, 0, 0);
+            if (total != Taille || Sha != null && Reseau.Hex(sha.Hash) != Sha) throw new InvalidDataException("téléchargement de " + nom + " incomplet ou altéré, rien n'a été changé");
+        }
+    }
+}
+
+static class Reseau
+{
+    static Reseau() { try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { } }      // TLS 1.2
+
+    public static string Hex(byte[] b) { return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant(); }
+
+    public static string Base(string adresse)
+    {
+        var essai = Environment.GetEnvironmentVariable("SEPARATEUR_ESSAI_MAJ");      // local server, for tests only
+        return string.IsNullOrEmpty(essai) ? adresse : essai;
+    }
+
+    public static HttpWebRequest Demande(string url)
+    {
+        var r = (HttpWebRequest)WebRequest.Create(url);
+        r.UserAgent = "SeparateurDePistes";
+        r.Timeout = 30000;
+        r.ReadWriteTimeout = 60000;
+        return r;
+    }
+
+    public static object Json(string url)
+    {
+        using (var r = Demande(url).GetResponse())
+        using (var l = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+            return new JavaScriptSerializer { MaxJsonLength = 1 << 26 }.DeserializeObject(l.ReadToEnd());
+    }
+}
+
 /// <summary>
 /// Updates the model weights (never the code) from their two official sources. A new file is downloaded beside
 /// the old one, checked against the published SHA-256, tried for real, and only then installed.
@@ -19,13 +92,6 @@ class MiseAJour
 {
     const string HuggingFace = "https://huggingface.co", GitHub = "https://api.github.com";
     const string DepotDeFormer = "facebook/DeFormer", DepotMega = "ZFTurbo/Music-Source-Separation-Training";
-
-    class Fichier
-    {
-        public string Url, Sha, Cible;
-        public long Taille;
-        public string Partiel { get { return Cible + ".part"; } }
-    }
 
     const string Refusee = "une nouvelle version existe, mais elle demande un programme plus récent. L'ancienne est conservée";
 
@@ -51,7 +117,6 @@ class MiseAJour
     /// <summary>Check both models and install what changed. Returns the sentence to show; runs on a worker thread.</summary>
     public string Lancer()
     {
-        try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }      // TLS 1.2
         var phrases = new List<string>();
         bool horsLigne = false;
         foreach (var x in new[] { Tuple.Create("DeFormer", dosDeFormer, (Func<string>)DeFormer), Tuple.Create("Mega 53", dosMega, (Func<string>)Mega) })
@@ -79,20 +144,29 @@ class MiseAJour
 
     // ---- the two sources
 
+    /// <summary>Published DeFormer weights: file name -> file, not yet given a destination.</summary>
+    static Dictionary<string, Fichier> PoidsDeFormer()
+    {
+        var r = new Dictionary<string, Fichier>();
+        foreach (Dictionary<string, object> f in (IList)Reseau.Json(Reseau.Base(HuggingFace) + "/api/models/" + DepotDeFormer + "/tree/main"))
+        {
+            if (!f.ContainsKey("lfs") || f["lfs"] == null) continue;
+            var nom = (string)f["path"];
+            r[nom] = new Fichier { Url = Reseau.Base(HuggingFace) + "/" + DepotDeFormer + "/resolve/main/" + nom, Sha = ((string)((Dictionary<string, object>)f["lfs"])["oid"]).ToLowerInvariant(), Taille = Convert.ToInt64(f["size"]) };
+        }
+        return r;
+    }
+
     string DeFormer()
     {
-        var liste = (IList)Json(Base(HuggingFace) + "/api/models/" + DepotDeFormer + "/tree/main");
-        var distants = new Dictionary<string, Dictionary<string, object>>();
-        foreach (Dictionary<string, object> f in liste) if (f.ContainsKey("lfs") && f["lfs"] != null) distants[(string)f["path"]] = f;
+        var distants = PoidsDeFormer();
         var faits = new List<string>();
         foreach (var local in Installation.ModelesDeFormer(dosDeFormer).ToList())
         {
             var nom = Path.GetFileName(local);
-            Dictionary<string, object> d;
-            if (!distants.TryGetValue(nom, out d)) continue;
-            var sha = ((string)((Dictionary<string, object>)d["lfs"])["oid"]).ToLowerInvariant();
-            if (Empreinte(local) == sha) continue;
-            var f = new Fichier { Url = Base(HuggingFace) + "/" + DepotDeFormer + "/resolve/main/" + nom, Sha = sha, Taille = Convert.ToInt64(d["size"]), Cible = local };
+            Fichier f;
+            if (!distants.TryGetValue(nom, out f) || Empreinte(local) == f.Sha) continue;
+            f.Cible = local;
             Installer(Installation.DeFormer(dosDeFormer), "deformer", f, null);
             faits.Add(nom);
         }
@@ -102,10 +176,11 @@ class MiseAJour
         return faits.Count == 0 ? null : "mis à jour (" + string.Join(", ", faits) + ")";
     }
 
-    string Mega()
+    /// <summary>Latest published Mega model and its settings, to be saved in `dossier`. Null if none.</summary>
+    static Tuple<Fichier, Fichier, string> PoidsMega(string dossier)
     {
         // releases come newest first; the first one holding a Mega model with its settings wins
-        foreach (Dictionary<string, object> version in (IList)Json(Base(GitHub) + "/repos/" + DepotMega + "/releases?per_page=50"))
+        foreach (Dictionary<string, object> version in (IList)Reseau.Json(Reseau.Base(GitHub) + "/repos/" + DepotMega + "/releases?per_page=50"))
         {
             if ((bool)version["draft"] || (bool)version["prerelease"]) continue;
             var pieces = ((IList)version["assets"]).Cast<Dictionary<string, object>>().Where(a => Regex.IsMatch((string)a["name"], @"^mvsep_mega_model_[\w.-]+\.(ckpt|yaml)$")).ToList();
@@ -114,25 +189,37 @@ class MiseAJour
             var racine = Path.GetFileNameWithoutExtension((string)poids["name"]);
             var config = pieces.Where(a => ((string)a["name"]).EndsWith(".yaml")).OrderByDescending(a => Commun(racine, (string)a["name"])).FirstOrDefault();
             if (config == null) continue;
-            var inst = Installation.Mega(dosMega);
-            var f = Piece(poids, Path.Combine(dosMega, "modeles", racine + ".ckpt"));
+            var f = Fichier.Piece(poids, Path.Combine(dossier, racine + ".ckpt"));
             if (f.Sha == null) throw new InvalidDataException("la version publiée n'a pas d'empreinte, elle est ignorée");
-            if (Empreinte(inst.Modele) == f.Sha) return null;
-            var c = Piece(config, Path.Combine(dosMega, "modeles", racine + ".yaml"));
-            Installer(inst, "mega", f, c);
-            return "mis à jour (" + version["tag_name"] + ", " + racine + ")";
+            return Tuple.Create(f, Fichier.Piece(config, Path.Combine(dossier, racine + ".yaml")), version["tag_name"] + ", " + racine);
         }
         return null;
     }
 
-    static int Commun(string a, string b) { int i = 0; while (i < a.Length && i < b.Length && a[i] == b[i]) i++; return i; }
-
-    static Fichier Piece(Dictionary<string, object> a, string cible)
+    string Mega()
     {
-        object d;
-        var sha = a.TryGetValue("digest", out d) && d is string && ((string)d).StartsWith("sha256:") ? ((string)d).Substring(7).ToLowerInvariant() : null;
-        return new Fichier { Url = (string)a["browser_download_url"], Sha = sha, Taille = Convert.ToInt64(a["size"]), Cible = cible };
+        var v = PoidsMega(Path.Combine(dosMega, "modeles"));
+        var inst = Installation.Mega(dosMega);
+        if (v == null || Empreinte(inst.Modele) == v.Item1.Sha) return null;
+        Installer(inst, "mega", v.Item1, v.Item2);
+        return "mis à jour (" + v.Item3 + ")";
     }
+
+    /// <summary>Files a fresh installation needs, in the order to download them.</summary>
+    public static Fichier[] Modeles(bool deformer, string dossier)
+    {
+        if (deformer)
+        {
+            var f = PoidsDeFormer()["deformer_m.pt"];
+            f.Cible = Path.Combine(dossier, "checkpoints", "deformer_m.pt");
+            return new[] { f };
+        }
+        var v = PoidsMega(Path.Combine(dossier, "modeles"));
+        if (v == null) throw new InvalidDataException("aucun modèle Mega 53 publié");
+        return new[] { v.Item2, v.Item1 };
+    }
+
+    static int Commun(string a, string b) { int i = 0; while (i < a.Length && i < b.Length && a[i] == b[i]) i++; return i; }
 
     // ---- install
 
@@ -144,7 +231,7 @@ class MiseAJour
         {
             long libre = Wsl.Est(poids.Cible) ? long.MaxValue : new DriveInfo(Path.GetPathRoot(Path.GetFullPath(poids.Cible))).AvailableFreeSpace;
             if (libre < poids.Taille + (500L << 20)) throw new IOException("espace disque insuffisant pour la nouvelle version (" + (poids.Taille >> 20) + " Mo)");
-            foreach (var f in fichiers) Telecharger(f);
+            foreach (var f in fichiers) f.Telecharger(etat, noter, () => annule);
             while (occupe()) { if (annule) throw new OperationCanceledException(); etat("Nouvelle version prête, installation après la séparation en cours..."); Thread.Sleep(1000); }
             Installe = true;
             etat("Essai de la nouvelle version...");
@@ -179,36 +266,7 @@ class MiseAJour
         }
     }
 
-    void Telecharger(Fichier f)
-    {
-        var nom = Path.GetFileName(f.Cible);
-        noter("Téléchargement : " + f.Url);
-        using (var reponse = Demande(f.Url).GetResponse())
-        using (var entree = reponse.GetResponseStream())
-        using (var sortie = File.Create(f.Partiel))
-        using (var sha = SHA256.Create())
-        {
-            var t = new byte[1 << 18];
-            long total = 0;
-            int n, dernier = -1;
-            while ((n = entree.Read(t, 0, t.Length)) > 0)
-            {
-                if (annule) throw new OperationCanceledException();
-                sortie.Write(t, 0, n);
-                sha.TransformBlock(t, 0, n, null, 0);
-                total += n;
-                if (total > f.Taille) break;
-                int k = (int)(100 * total / Math.Max(1, f.Taille));
-                if (k != dernier && f.Taille > 1 << 20) { dernier = k; etat("Téléchargement de " + nom + " : " + k + " % de " + (f.Taille >> 20) + " Mo"); }
-            }
-            sha.TransformFinalBlock(t, 0, 0);
-            if (total != f.Taille || f.Sha != null && Hex(sha.Hash) != f.Sha) throw new InvalidDataException("téléchargement de " + nom + " incomplet ou altéré, rien n'a été changé");
-        }
-    }
-
     // ---- local fingerprints, remembered by size and date because hashing a gigabyte takes a while
-
-    static string Hex(byte[] b) { return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant(); }
 
     static string Cle(string f) { var i = new FileInfo(f); return i.FullName + "|" + i.Length + "|" + i.LastWriteTimeUtc.Ticks; }
 
@@ -226,32 +284,8 @@ class MiseAJour
         string s;
         lock (reglages.Empreintes) if (reglages.Empreintes.TryGetValue(Cle(f), out s)) return s;
         using (var sha = SHA256.Create())
-        using (var flux = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20)) s = Hex(sha.ComputeHash(flux));
+        using (var flux = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20)) s = Reseau.Hex(sha.ComputeHash(flux));
         Retenir(f, s);
         return s;
-    }
-
-    // ---- network
-
-    static string Base(string adresse)
-    {
-        var essai = Environment.GetEnvironmentVariable("SEPARATEUR_ESSAI_MAJ");      // local server, for tests only
-        return string.IsNullOrEmpty(essai) ? adresse : essai;
-    }
-
-    static HttpWebRequest Demande(string url)
-    {
-        var r = (HttpWebRequest)WebRequest.Create(url);
-        r.UserAgent = "SeparateurDePistes";
-        r.Timeout = 30000;
-        r.ReadWriteTimeout = 60000;
-        return r;
-    }
-
-    static object Json(string url)
-    {
-        using (var r = Demande(url).GetResponse())
-        using (var l = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
-            return new JavaScriptSerializer { MaxJsonLength = 1 << 26 }.DeserializeObject(l.ReadToEnd());
     }
 }

@@ -360,6 +360,9 @@ class PisteAudio
     public volatile bool Cachee, Retiree;       // left out of the list: nearly empty, or removed by the user
     public volatile float Decibels;
     public volatile float Pan;                  // -1 left, 0 centre, 1 right
+    public volatile float Recul;                // stage depth: 0 right in front, 1 at the back
+    public float ScenePan, SceneRecul, PanAvant;        // place kept while the stage is off, and pan to restore when it goes off
+    public float ReculPasse, FiltreG, FiltreD;  // depth at the end of the last block, and state of the treble filter
     public float[] Gains = new float[4];        // left to left, right to left, right to right, left to right: at the end of the last block
 
     /// <summary>
@@ -369,11 +372,34 @@ class PisteAudio
     public float[] Viser(bool audible)
     {
         if (!audible) return new float[4];
-        double v = Math.Pow(10, Decibels / 20), p = Pan;
+        double v = Math.Pow(10, (Decibels - 7 * Recul) / 20), p = Pan;
         if (p <= 0) { double x = (p + 1) * Math.PI / 2; return new[] { (float)v, p == 0 ? 0f : (float)(v * Math.Cos(x)), (float)(v * Math.Sin(x)), 0f }; }
         else { double x = p * Math.PI / 2; return new[] { (float)(v * Math.Cos(x)), 0f, (float)v, (float)(v * Math.Sin(x)) }; }
     }
     public long Position = -1;      // where the reader stands
+
+    /// <summary>
+    /// Nearly empty: soft everywhere, and above the faint noise models leave (-34 dB under the loudest track) for less
+    /// than two seconds in all. The highest peak alone would let a single click keep a silent track on screen.
+    /// </summary>
+    public bool PresqueVide(float maxChanson)
+    {
+        double secondes = Lecteur.Longueur / (double)Lecteur.Taux;
+        return Cretes.Max() < 0.1f * maxChanson && Cretes.Count(c => c > 0.02f * maxChanson) * secondes / Tranches < Math.Min(2, 0.04 * secondes);
+    }
+
+    /// <summary>How many slices of `Cretes` this duration covers, at least one.</summary>
+    public static int Tranche(double secondes, int taux, long longueur) { return Math.Max(1, (int)(secondes * taux * Tranches / Math.Max(1, longueur))); }
+
+    /// <summary>Peak level around a position, for the lights of the map and of the stage.</summary>
+    public float Niveau(long position, long longueur)
+    {
+        int k = (int)(position * Tranches / Math.Max(1, longueur));
+        int d = Tranche(0.06, Lecteur.Taux, longueur);
+        float c = 0f;
+        for (int i = Math.Max(0, k - d); i <= Math.Min(Tranches - 1, k + d); i++) if (Cretes[i] > c) c = Cretes[i];
+        return c;
+    }
 
     /// <summary>Open and read the whole file once: waveform and, for FLAC, the seek index.</summary>
     public void Analyser()
@@ -406,6 +432,72 @@ class PisteAudio
     }
 }
 
+/// <summary>Room behind the stage: the classic Freeverb network (eight combs then four all-pass filters per side).</summary>
+class Salle
+{
+    static readonly int[] Peignes = { 1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617 }, Passes = { 556, 441, 341, 225 };
+    readonly float[][] peignes = new float[16][], passes = new float[8][];
+    readonly int[] ip = new int[16], ia = new int[8];
+    readonly float[] amorti = new float[16];
+    readonly int taux;
+    int reste;                      // frames of tail still to play
+
+    public Salle(int taux)
+    {
+        this.taux = taux;
+        for (int c = 0; c < 2; c++)
+        {
+            for (int i = 0; i < 8; i++) peignes[8 * c + i] = new float[(int)((Peignes[i] + 23 * c) * (long)taux / 44100)];
+            for (int i = 0; i < 4; i++) passes[4 * c + i] = new float[(int)((Passes[i] + 23 * c) * (long)taux / 44100)];
+        }
+    }
+
+    public void Vider()
+    {
+        if (reste == 0) return;
+        foreach (var t in peignes.Concat(passes)) Array.Clear(t, 0, t.Length);
+        Array.Clear(amorti, 0, 16);
+        reste = 0;
+    }
+
+    /// <summary>Add the reverberation of `envoi` (mono) to `sortie` (stereo).</summary>
+    public void Ajouter(float[] envoi, float[] sortie, int n, bool entree)
+    {
+        if (entree) reste = 4 * taux;
+        if (reste <= 0) return;
+        for (int c = 0; c < 2; c++)
+        {
+            for (int k = 8 * c; k < 8 * c + 8; k++) if (ip[k] >= peignes[k].Length) ip[k] = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float x = envoi[i] * 0.028f + 1e-20f, y = 0f;
+                for (int k = 8 * c; k < 8 * c + 8; k++)
+                {
+                    var t = peignes[k];
+                    int j = ip[k];
+                    float v = t[j];
+                    y += v;
+                    amorti[k] = v * 0.7f + amorti[k] * 0.3f;
+                    t[j] = x + amorti[k] * 0.82f;
+                    ip[k] = j + 1 == t.Length ? 0 : j + 1;
+                }
+                for (int k = 4 * c; k < 4 * c + 4; k++)
+                {
+                    var t = passes[k];
+                    int j = ia[k];
+                    float v = t[j];
+                    t[j] = y + v * 0.5f;
+                    y = v - y;
+                    ia[k] = j + 1 == t.Length ? 0 : j + 1;
+                }
+                sortie[2 * i + c] += y;
+            }
+        }
+        reste -= n;
+        if (reste <= 0) { reste = 1; Vider(); }
+    }
+}
+
 /// <summary>Plays and exports the sum of the audible tracks, all read from the same position.</summary>
 class Mixeur : IDisposable
 {
@@ -417,7 +509,8 @@ class Mixeur : IDisposable
     public event Action Fini;
     public string Erreur;
 
-    readonly float[] somme = new float[2 * Bloc], lecture = new float[2 * Bloc];
+    readonly float[] somme = new float[2 * Bloc], lecture = new float[2 * Bloc], envoi = new float[Bloc];
+    readonly Salle salle;
     const int Bloc = 2048;
     long position;
     SortieAudio sortie;
@@ -429,6 +522,7 @@ class Mixeur : IDisposable
         Pistes = pistes;
         Taux = pistes[0].Lecteur.Taux;
         Longueur = pistes.Max(p => p.Lecteur.Longueur);
+        salle = new Salle(Taux);
     }
 
     public bool Joue { get { return fil != null; } }
@@ -454,9 +548,13 @@ class Mixeur : IDisposable
     void Mixer(long p, int n)
     {
         Array.Clear(somme, 0, 2 * n);
-        bool unSolo = UnSolo(Pistes);
+        Array.Clear(envoi, 0, n);
+        bool unSolo = UnSolo(Pistes), dansSalle = false;
+        float grave = 1f - (float)Math.Exp(-2 * Math.PI * 2500 / Taux);
         foreach (var x in Pistes)
         {
+            float recul = x.ReculPasse, reculVise = x.Recul;
+            x.ReculPasse = reculVise;
             float[] cible = x.Viser(Audible(x, unSolo)), g = x.Gains;
             x.Gains = cible;
             if (cible.Concat(g).All(v => v == 0f)) continue;
@@ -464,17 +562,40 @@ class Mixeur : IDisposable
             int m = x.Lecteur.Lire(lecture, n);
             x.Position = p + m;
             float a = g[0], b = g[1], c = g[2], d = g[3], pa = (cible[0] - a) / n, pb = (cible[1] - b) / n, pc = (cible[2] - c) / n, pd = (cible[3] - d) / n;
+            if (recul == 0f && reculVise == 0f)
+            {
+                for (int i = 0; i < m; i++)
+                {
+                    a += pa; b += pb; c += pc; d += pd;
+                    float gauche = lecture[2 * i], droite = lecture[2 * i + 1];
+                    somme[2 * i] += gauche * a + droite * b;
+                    somme[2 * i + 1] += droite * c + gauche * d;
+                }
+                continue;
+            }
+            // further away: softer (in the gains), less treble, more room
+            dansSalle = true;
+            float pr = (reculVise - recul) / n, fg = x.FiltreG, fd = x.FiltreD;
             for (int i = 0; i < m; i++)
             {
-                a += pa; b += pb; c += pc; d += pd;
-                float gauche = lecture[2 * i], droite = lecture[2 * i + 1];
-                somme[2 * i] += gauche * a + droite * b;
-                somme[2 * i + 1] += droite * c + gauche * d;
+                a += pa; b += pb; c += pc; d += pd; recul += pr;
+                float gauche = lecture[2 * i], droite = lecture[2 * i + 1], g1 = gauche * a + droite * b, d1 = droite * c + gauche * d;
+                fg += grave * (g1 - fg); fd += grave * (d1 - fd);
+                g1 += 0.65f * recul * (fg - g1); d1 += 0.65f * recul * (fd - d1);
+                somme[2 * i] += g1;
+                somme[2 * i + 1] += d1;
+                envoi[i] += recul * (g1 + d1);
             }
+            x.FiltreG = fg; x.FiltreD = fd;
         }
+        salle.Ajouter(envoi, somme, n, dansSalle);
     }
 
-    void Reprendre() { foreach (var x in Pistes) { x.Position = -1; x.Gains = new float[4]; } }
+    void Reprendre()
+    {
+        salle.Vider();
+        foreach (var x in Pistes) { x.Position = -1; x.Gains = new float[4]; x.ReculPasse = x.Recul; x.FiltreG = x.FiltreD = 0f; }
+    }
 
     public void Jouer()
     {
