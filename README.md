@@ -71,6 +71,20 @@ git clone https://github.com/ZFTurbo/Music-Source-Separation-Training D:\MSST-Me
 | **×** | Retire la piste du mixage, sans supprimer le fichier |
 | Espace, Début, ← → | Lecture ou pause, retour au début, 5 secondes |
 
+### Carte graphique ou processeur
+
+La bande au bas de la page **Séparer** indique qui fait le calcul, avec des jauges en direct :
+
+| Voyant | Signification |
+|---|---|
+| Vert, **GPU OK** | La carte graphique travaille |
+| Ambre, **GPU À surveiller** | Mémoire vidéo presque pleine, ou carte très peu utilisée |
+| Rouge, **CPU Pas OK** | Le processeur fait le calcul, très lentement : **Corriger...** explique pourquoi et quoi faire |
+
+**Vérifier** fait travailler la carte quelques secondes, sans séparer de chanson.
+
+### Mises à jour des modèles
+
 Les modèles se mettent à jour automatiquement (option dans **Réglages**). Un nouveau modèle est vérifié et essayé avant d'être installé, et l'ancien est conservé.
 
 ## Compiler
@@ -80,6 +94,7 @@ Aucun outil à installer : lancer `compiler.cmd`, qui utilise le compilateur C# 
 | Fichier | Rôle |
 |---|---|
 | `src/Separateur.cs` | Fenêtre principale, réglages, lancement des modèles |
+| `src/Voyant.cs` | Voyant et jauges : carte graphique ou processeur |
 | `src/Grille.cs` | Cases à cocher des pistes |
 | `src/Multipiste.cs`, `src/VuePistes.cs` | Page Multipiste et son affichage |
 | `src/Audio.cs` | Lecture FLAC et WAV, mixage, sortie audio, export |

@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Séparateur de pistes")]
 [assembly: AssemblyProduct("Séparateur de pistes")]
 [assembly: AssemblyDescription("Interface pour DeFormer et MVSep Mega 53")]
-[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
 
 /// <summary>A stem the user can tick: the model's own name, and a French label.</summary>
 class Piste
@@ -527,6 +527,8 @@ class Fenetre : Form
     readonly TextBox journal = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 9f), MaxLength = 0 };
     readonly TextBox dosDeFormer = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right }, dosMega = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right };
     readonly Label etatDeFormer = new Label { AutoSize = true }, etatMega = new Label { AutoSize = true };
+    readonly Voyant voyant = new Voyant { Dock = DockStyle.Fill };
+    Button btVerifier, btCorriger;
     readonly TableLayoutPanel choix = new TableLayoutPanel();
     readonly ToolTip bulle = new ToolTip();
 
@@ -564,7 +566,7 @@ class Fenetre : Form
         Font = new Font("Segoe UI", 9.5f);
         Text = "Séparateur de pistes " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
         ClientSize = new Size(1060, 800);
-        MinimumSize = new Size(900, 640);
+        MinimumSize = new Size(900, 720);
         StartPosition = FormStartPosition.CenterScreen;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
@@ -601,11 +603,12 @@ class Fenetre : Form
     Panel OngletSeparer()
     {
         var page = new Panel { Text = "Séparer", Padding = new Padding(8) };
-        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        var t = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         t.RowStyles.Add(new RowStyle(SizeType.Absolute, 152));
         t.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         t.RowStyles.Add(new RowStyle(SizeType.Absolute, 178));
+        t.RowStyles.Add(new RowStyle(SizeType.Absolute, 84));
 
         // 1. files
         var g1 = new Cadre { Text = "1. Chansons (glisse tes fichiers ici)", Dock = DockStyle.Fill, Padding = new Padding(8) };
@@ -693,6 +696,21 @@ class Fenetre : Form
         t.Controls.Add(g1, 0, 0);
         t.Controls.Add(g2, 0, 1);
         t.Controls.Add(g3, 0, 2);
+
+        // who does the work: graphics card or processor
+        var t4 = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(3, 6, 3, 0) };
+        t4.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        t4.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        btVerifier = Bouton("Vérifier", () => ControlerCarte(4));
+        btCorriger = Bouton("Corriger...", () => MessageBox.Show(this, raisonCarte + "\n\n" + conseilCarte + "\n\nEnsuite, clique sur « Vérifier ».", "Pourquoi le processeur est utilisé", MessageBoxButtons.OK, MessageBoxIcon.Information));
+        btCorriger.Visible = false;
+        var cote = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Anchor = AnchorStyles.None, Margin = new Padding(6, 0, 0, 0) };
+        cote.Controls.Add(btCorriger);
+        cote.Controls.Add(btVerifier);
+        bulle.SetToolTip(btVerifier, "Fait calculer la carte graphique pendant quelques secondes, sans séparer de chanson");
+        t4.Controls.Add(voyant, 0, 0);
+        t4.Controls.Add(cote, 1, 0);
+        t.Controls.Add(t4, 0, 3);
         page.Controls.Add(t);
         return page;
     }
@@ -886,6 +904,125 @@ class Fenetre : Form
         etat.Text = "Prêt.";
     }
 
+    // ------------------------------------------------------------------ graphics card or processor
+
+    Process controle;
+    int numeroControle;
+    string cleControle, nomCarte = "", raisonCarte = "", conseilCarte = "";
+    bool? surCarte;
+    readonly List<double> usages = new List<double>();
+    bool calcul;            // the model itself is computing, not loading
+
+    /// <summary>Ask each installed model's Python whether it can use the card. With a duration, make it work so the gauges move.</summary>
+    void ControlerCarte(int secondes)
+    {
+        if (processus != null) return;
+        string a = dosDeFormer.Text, b = dosMega.Text;
+        int n = ++numeroControle;
+        ArreterControle();
+        btVerifier.Enabled = false;
+        voyant.Mesurer(null, null, null, null);
+        voyant.Montrer(Voyant.Etats.Inconnu, "Vérification de la carte graphique...", "Quelques secondes.");
+        System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+        {
+            string bilan = null;
+            bool vu = false;
+            foreach (var x in new[] { Tuple.Create("DeFormer", Installation.DeFormer(a)), Tuple.Create("Mega 53", Installation.Mega(b)) })
+            {
+                if (x.Item2.Probleme != null || n != numeroControle) continue;
+                string titre = x.Item1;
+                bool repondu = false, carte = false;
+                try
+                {
+                    ExtraireMoteur();
+                    var json = Path.Combine(DossierMoteur, "controle.json");
+                    File.WriteAllText(json, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "type", "controle" }, { "secondes", secondes }, { "wsl", x.Item2.DansWsl } }), new UTF8Encoding(false));
+                    using (var p = new Process { StartInfo = Commande(x.Item2, json) })
+                    {
+                        p.OutputDataReceived += (s, e) =>
+                        {
+                            var texte = (e.Data ?? "").Replace("\0", "");
+                            if (!texte.StartsWith("@@")) { if (texte != "") Poster(() => Noter(texte)); return; }
+                            var m = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(texte.Substring(2));
+                            if ((string)m["e"] == "fatal") bilan = titre + " : " + m["texte"];
+                            if ((string)m["e"] == "appareil") { repondu = true; carte = (bool)m["cuda"]; }
+                            Poster(() => { if (n == numeroControle) Materiel(m, titre); });
+                        };
+                        p.ErrorDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) Poster(() => Noter(e.Data.Replace("\0", ""))); };
+                        p.Start();
+                        controle = p;
+                        p.BeginOutputReadLine();
+                        p.BeginErrorReadLine();
+                        p.WaitForExit();
+                        controle = null;
+                    }
+                }
+                catch (Exception e) { bilan = e.Message; }
+                if (repondu) vu = true; else if (bilan == null) bilan = titre + " n'a pas répondu.";
+                if (!carte) break;          // keep the bad news on screen
+            }
+            Poster(() =>
+            {
+                if (n != numeroControle) return;
+                btVerifier.Enabled = processus == null;
+                voyant.Mesurer(null, null, null, null);
+                if (surCarte == true && vu && bilan == null) Repos();
+                else if (bilan != null) { voyant.Montrer(Voyant.Etats.Inconnu, "La vérification n'a pas abouti.", bilan + " Voir l'onglet Journal."); }
+                else if (!vu) voyant.Montrer(Voyant.Etats.Inconnu, "Carte graphique pas encore vérifiée.", "Il faut d'abord un modèle prêt : voir l'onglet Réglages.");
+            });
+        });
+    }
+
+    void ArreterControle()
+    {
+        var p = controle;
+        controle = null;
+        if (p != null) Tuer(p);
+    }
+
+    /// <summary>Events of the engine about the hardware: which device, then one measurement per second.</summary>
+    void Materiel(Dictionary<string, object> m, string titre)
+    {
+        if ((string)m["e"] == "appareil")
+        {
+            surCarte = (bool)m["cuda"];
+            usages.Clear();
+            calcul = false;
+            nomCarte = (string)m["nom"];
+            raisonCarte = surCarte.Value ? "" : (string)m["raison"];
+            conseilCarte = surCarte.Value ? "" : (string)m["conseil"];
+            btCorriger.Visible = !surCarte.Value;
+            Noter("Appareil (" + titre + ") : " + nomCarte);
+            if (surCarte.Value) voyant.Montrer(Voyant.Etats.Bon, titre + " utilise la carte graphique.", nomCarte);
+            else
+            {
+                Noter("ATTENTION : la carte graphique n'est pas utilisée, le calcul sera très lent.\r\n" + raisonCarte + "\r\n" + conseilCarte.Replace("\n", "\r\n"));
+                voyant.Montrer(Voyant.Etats.Mauvais, titre + " utilise le processeur et la mémoire vive : très lent.", raisonCarte);
+            }
+        }
+        if ((string)m["e"] != "mesure" || surCarte == null) return;
+        Func<string, double?> lire = x => m[x] == null ? (double?)null : Convert.ToDouble(m[x]);
+        double? gpu = lire("gpu"), vram = lire("vram"), total = lire("vram_total");
+        voyant.Mesurer(gpu, vram, total, lire("cpu"));
+        if (!surCarte.Value) return;
+        if (calcul && gpu != null) usages.Add(gpu.Value);
+        if (vram != null && total > 0 && vram / total > 0.97)
+            voyant.Montrer(Voyant.Etats.Attention, "Mémoire vidéo presque pleine.", "Le surplus peut déborder dans la mémoire vive, beaucoup plus lente. Ferme les jeux et le navigateur.");
+        else if (usages.Count >= 15 && usages.Skip(usages.Count - 15).Average() < 15)
+            voyant.Montrer(Voyant.Etats.Attention, "La carte graphique travaille très peu.", nomCarte);
+        else voyant.Montrer(Voyant.Etats.Bon, titre + " utilise la carte graphique.", nomCarte);
+    }
+
+    /// <summary>Nothing running any more: keep the verdict, and what the last separation really used.</summary>
+    void Repos()
+    {
+        if (surCarte == null) return;
+        voyant.Mesurer(null, null, null, null);
+        var moyenne = usages.Count > 0 ? " Dernière séparation : carte utilisée à " + Math.Round(usages.Average()) + " % en moyenne." : "";
+        if (surCarte.Value) voyant.Montrer(Voyant.Etats.Bon, "Carte graphique prête.", nomCarte + "." + moyenne);
+        else voyant.Montrer(Voyant.Etats.Mauvais, "Carte graphique non utilisée : le processeur fait le calcul, très lentement.", raisonCarte);
+    }
+
     int verification;
 
     /// <summary>Check both folders in the background, because the first access to WSL takes a few seconds.</summary>
@@ -916,6 +1053,8 @@ class Fenetre : Form
                 modeleDeFormer.Items.AddRange(modeles);
                 if (modeles.Length > 0) modeleDeFormer.SelectedIndex = Math.Max(0, Array.IndexOf(modeles, choisi));
                 modeleDeFormer.Visible = modeles.Length > 1;
+                var cle = (x.Probleme == null ? x.Python : "") + "|" + (y.Probleme == null ? y.Python : "");
+                if (cle != cleControle && processus == null) { cleControle = cle; surCarte = null; btCorriger.Visible = false; ControlerCarte(0); }
             });
         });
     }
@@ -967,6 +1106,7 @@ class Fenetre : Form
             }
         doublons.Text = notes.Count == 0 ? "" : (notes.Count > 2 ? "Plusieurs pistes cochées se recoupent (une famille et ses instruments)." : string.Join(" ", notes))
                         + " C'est permis, mais ne les mixe pas ensemble.";
+        if (processus != null) btVerifier.Enabled = false; else if (controle == null) btVerifier.Enabled = true;
         go.Text = processus == null ? "Séparer" : "Annuler";
     }
 
@@ -1085,6 +1225,9 @@ class Fenetre : Form
         travauxFinis = nbErreurs = nbReussis = index = 0;
         annule = false;
         barre.Value = 0;
+        numeroControle++;
+        ArreterControle();
+        usages.Clear();
         Suivant();
     }
 
@@ -1205,8 +1348,8 @@ class Fenetre : Form
             case "etat": etat.Text = prefixe + m["texte"]; break;
             case "info": Noter((string)m["texte"]); break;
             case "appareil":
-                Noter("Appareil : " + m["nom"]);
-                if (!(bool)m["cuda"]) Noter("ATTENTION : carte NVIDIA non détectée, le calcul sera très lent.");
+            case "mesure":
+                Materiel(m, enCours.Titre);
                 break;
             case "fichier":
                 index = Convert.ToInt32(m["index"]);
@@ -1218,6 +1361,7 @@ class Fenetre : Form
             case "avance":
                 double f = Convert.ToDouble(m["fait"]) / Math.Max(1, Convert.ToInt32(m["total"]));
                 Avancer(f);
+                calcul = true;
                 etat.Text = prefixe + Math.Round(100 * f) + " %, reste environ " + Duree((DateTime.Now - debutFichier).TotalSeconds * (1 - f) / Math.Max(f, 1e-6)) + "  -  " + Path.GetFileName(aTraiter[index]);
                 break;
             case "piste": AjouterResultat((string)m["nom"], (string)m["chemin"], Convert.ToDouble(m["niveau"])); break;
@@ -1289,6 +1433,8 @@ class Fenetre : Form
     void Terminer()
     {
         Actualiser();
+        if (usages.Count > 0) Noter("Carte graphique utilisée à " + Math.Round(usages.Average()) + " % en moyenne.");
+        Repos();
         if (annule) { barre.Value = 0; etat.Text = "Annulé."; return; }
         if (nbErreurs == 0) barre.Value = 1000;
         etat.Text = nbErreurs == 0 ? "Terminé. Les pistes sont dans " + sortieChoisie
@@ -1308,6 +1454,8 @@ class Fenetre : Form
             if (p != null) Tuer(p);
         }
         multipiste.Liberer();
+        numeroControle++;
+        ArreterControle();
         if (maj != null) maj.Annuler();
         var enEssai = essai;
         if (enEssai != null) Tuer(enEssai);

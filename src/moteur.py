@@ -18,8 +18,13 @@ import traceback
 from pathlib import Path
 
 
+_verrou = threading.Lock()
+
+
 def dire(evenement, **infos):
-    print("@@" + json.dumps({"e": evenement, **infos}), flush=True)
+    with _verrou:       # the gauges speak from their own thread
+        sys.stdout.write("@@" + json.dumps({"e": evenement, **infos}) + "\n")
+        sys.stdout.flush()
 
 
 class Arret(Exception):
@@ -40,10 +45,143 @@ def vers_linux(chemin):
 def veiller():
     """In WSL, quit as soon as the application closes our input: killing wsl.exe would not stop us."""
     def attendre():
-        while sys.stdin.buffer.read(1):
+        while os.read(0, 1):        # not sys.stdin: its lock would break the normal exit
             pass
         os._exit(1)
     threading.Thread(target=attendre, daemon=True).start()
+
+
+class Nvml:
+    """NVIDIA's own monitoring library (the one behind nvidia-smi). Raises OSError when no card is visible."""
+
+    def __init__(self, uuid=None):
+        import ctypes as c
+        self.c = c
+        noms = ["nvml.dll", r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll"] if os.name == "nt" \
+            else ["libnvidia-ml.so.1", "/usr/lib/wsl/lib/libnvidia-ml.so.1"]
+        for nom in noms:
+            try:
+                self.lib = c.CDLL(nom)
+                break
+            except OSError:
+                pass
+        else:
+            raise OSError("NVML absent")
+        self.carte = c.c_void_p()
+        self.appel("nvmlInit_v2")
+        try:
+            self.appel("nvmlDeviceGetHandleByUUID", c.c_char_p(f"GPU-{uuid}".encode()), c.byref(self.carte))
+        except OSError:
+            self.appel("nvmlDeviceGetHandleByIndex_v2", c.c_uint(0), c.byref(self.carte))
+
+    def appel(self, nom, *args):
+        code = getattr(self.lib, nom)(*args)
+        if code:
+            raise OSError(f"{nom} : erreur {code}")
+
+    def nom(self):
+        b = self.c.create_string_buffer(96)
+        self.appel("nvmlDeviceGetName", self.carte, b, self.c.c_uint(96))
+        return b.value.decode(errors="replace")
+
+    def cuda(self):
+        """Highest CUDA version the driver supports, such as (12, 7)."""
+        v = self.c.c_int()
+        self.appel("nvmlSystemGetCudaDriverVersion", self.c.byref(v))
+        return v.value // 1000, v.value % 1000 // 10
+
+    def usage(self):
+        t = (self.c.c_uint * 2)()
+        self.appel("nvmlDeviceGetUtilizationRates", self.carte, t)
+        return int(t[0])
+
+    def memoire(self):
+        m = (self.c.c_ulonglong * 3)()      # total, free, used
+        self.appel("nvmlDeviceGetMemoryInfo", self.carte, m)
+        return m[2] / 2**30, m[0] / 2**30
+
+
+def choisir_appareil(wsl):
+    """Really compute something on the card. Otherwise say why the processor will do the work, and what to do about it."""
+    import warnings
+    import torch
+    essai = ""
+    with warnings.catch_warnings(record=True) as alertes:
+        warnings.simplefilter("always")
+        try:
+            if torch.cuda.is_available():
+                x = torch.ones(64, 64, device="cuda")
+                float((x @ x).sum())
+                dire("appareil", cuda=True, nom=torch.cuda.get_device_name())
+                return "cuda"
+        except Exception as e:
+            essai = str(e).strip().split("\n")[0]
+    for a in alertes:
+        print(a.message)
+    pilote = "Installe le pilote NVIDIA le plus récent dans Windows" + (" (rien à installer dans Ubuntu)" if wsl else "") + ", puis redémarre l'ordinateur."
+    if torch.version.cuda is None:
+        raison = "PyTorch est installé dans sa version sans carte graphique."
+        conseil = "Dans le dossier du modèle, supprime le sous-dossier .pixi, puis relance « pixi install »." \
+            + ("" if wsl else "\n\nDans Windows, le fichier pixi.toml doit demander une version CUDA de PyTorch (adresse finissant par cu132, par exemple). Le mode d'emploi donne le bloc à ajouter.")
+    else:
+        try:
+            nvml = Nvml()
+            nom, version = nvml.nom(), nvml.cuda()
+        except OSError:
+            raison = "Ubuntu (WSL) ne voit aucune carte NVIDIA." if wsl else "Windows ne voit aucune carte NVIDIA."
+            conseil = pilote + ("\n\nEnsuite, dans PowerShell :\n    wsl --update\n    wsl --shutdown\n\nVérifie aussi que « wsl -l -v » indique la version 2, et que la commande « nvidia-smi » lancée dans Ubuntu affiche ta carte." if wsl else "")
+        else:
+            voulue = tuple(int(x) for x in torch.version.cuda.split(".")[:2])
+            if version[0] < voulue[0]:
+                raison = f"Pilote NVIDIA trop ancien : il s'arrête à CUDA {version[0]}.{version[1]}, il faut {voulue[0]}.{voulue[1]}."
+                conseil = f"Carte détectée : {nom}.\n\n" + pilote
+            else:
+                raison = f"{nom} est visible, mais PyTorch n'arrive pas à l'utiliser."
+                conseil = (f"Message de PyTorch : {essai}\n\n" if essai else "") + pilote \
+                    + "\n\nSi ça ne change rien, la carte est peut-être trop ancienne pour cette version de PyTorch."
+    dire("appareil", cuda=False, nom="processeur", raison=raison, conseil=conseil)
+    return "cpu"
+
+
+def surveiller(device):
+    """Every second, tell who is really working: graphics card, video memory, processor."""
+    import torch
+    nvml = None
+    try:
+        nvml = Nvml(getattr(torch.cuda.get_device_properties(0), "uuid", None) if device == "cuda" else None)
+    except Exception as e:
+        print(f"Mesures de la carte graphique non disponibles ({e}).")
+
+    def lire_mesure(f):
+        try:
+            return f()
+        except OSError:
+            return None
+
+    def boucle():
+        t0, c0 = time.monotonic(), time.process_time()
+        while True:
+            time.sleep(1)
+            t1, c1 = time.monotonic(), time.process_time()
+            memoire = lire_mesure(nvml.memoire) if nvml else None
+            if memoire is None and device == "cuda":
+                libre, total = torch.cuda.mem_get_info()
+                memoire = (total - libre) / 2**30, total / 2**30
+            dire("mesure", gpu=lire_mesure(nvml.usage) if nvml else None, vram=memoire and round(memoire[0], 2), vram_total=memoire and round(memoire[1], 2),
+                 cpu=round(min(100, 100 * (c1 - c0) / (t1 - t0) / (os.cpu_count() or 1))))
+            t0, c0 = t1, c1
+    threading.Thread(target=boucle, daemon=True).start()
+
+
+def controler(device, secondes):
+    """Short load without any model, long enough for the gauges to move."""
+    import torch
+    fin = time.monotonic() + secondes
+    x = torch.rand(2048, 2048, device=device)
+    while time.monotonic() < fin:
+        x = x @ x
+        x = x / x.abs().max()
+        float(x[0, 0])
 
 
 def lire(chemin, ffmpeg):
@@ -202,9 +340,15 @@ def main():
     if wsl:
         veiller()
     dire("etat", texte="Chargement du modèle...")
-    import torch
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    dire("appareil", cuda=device == "cuda", nom=torch.cuda.get_device_name() if device == "cuda" else "processeur")
+    device = choisir_appareil(wsl)
+    if tache["type"] == "controle":
+        if tache["secondes"]:
+            surveiller(device)
+            controler(device, tache["secondes"])
+        dire("fin")
+        return
+    if not tache.get("essai"):
+        surveiller(device)
     modele = (DeFormer if tache["type"] == "deformer" else Mega)(tache, device)
     if tache.get("essai"):
         essayer(modele)
@@ -229,6 +373,7 @@ def main():
             traceback.print_exc()
             dire("erreur", index=i, texte=f"Lecture ou écriture impossible : {e}")
     if device == "cuda":
+        import torch
         dire("info", texte=f"Mémoire vidéo maximale : {torch.cuda.max_memory_reserved() / 2**30:.1f} Go")
     dire("fin")
 
