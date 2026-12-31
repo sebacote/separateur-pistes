@@ -67,6 +67,14 @@ git clone https://github.com/ZFTurbo/Music-Source-Separation-Training D:\MSST-Me
 2. **Résultats** : écouter une piste, ou la glisser vers Audition ou un dossier.
 3. **Multipiste** : tout écouter ensemble et mixer, avec trois vues.
 
+Les pistes s'écrivent dans l'un de ces formats, que le multipiste relit tous :
+
+| Format | Qualité | Taille par piste, pour 4 minutes |
+|---|---|---|
+| **FLAC** (24 bits) | Sans perte | Au plus 63 Mo, souvent bien moins |
+| **WAV** (32 bits) | Sans perte | 85 Mo |
+| **MP3** (320 kb/s) | Légère perte, surtout au-dessus de 20 kHz | 10 Mo |
+
 | Vue | Ce qu'elle montre |
 |---|---|
 | **Pistes** | Volumes, gauche et droite, formes d'onde |
@@ -124,6 +132,7 @@ Aucun outil à installer : lancer `compiler.cmd`, qui utilise le compilateur C# 
 | `src/Voyant.cs` | Voyant et jauges : carte graphique ou processeur |
 | `src/Grille.cs` | Cases à cocher des pistes |
 | `src/Multipiste.cs`, `src/VuePistes.cs` | Page Multipiste et son affichage |
+| `src/Mp3.cs` | Lecture MP3, d'après minimp3 de lieff (domaine public, CC0) |
 | `src/Audio.cs` | Lecture FLAC et WAV, mixage, sortie audio, export |
 | `src/Tempo.cs`, `src/Reglette.cs` | Tempo et hauteur en temps réel (vocodeur de phase) et leurs réglettes |
 | `src/MiseAJour.cs` | Mise à jour des modèles |

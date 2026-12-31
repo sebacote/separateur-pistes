@@ -30,6 +30,7 @@ abstract class Lecteur : IDisposable
             Lecteur l;
             if (s == "fLaC") l = new LecteurFlac(f);
             else if (s == "RIFF") l = new LecteurWav(f);
+            else if (LecteurMp3.Reconnaitre(m)) l = new LecteurMp3(f);
             else throw new InvalidDataException("format non pris en charge");
             if (l.Canaux < 1 || l.Canaux > 2 || l.Longueur <= 0) throw new InvalidDataException("fichier vide ou à plus de deux canaux");
             return l;

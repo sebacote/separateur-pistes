@@ -207,22 +207,49 @@ def lire(chemin, ffmpeg):
     return (np.concatenate([x, x]) if x.shape[0] == 1 else x[:2]), int(sr)
 
 
+def encoder(chemin, audio, sr, format_):
+    """One stem [2, N] -> file. FLAC in 24 bits, WAV in 32-bit float, MP3 at 320 kb/s."""
+    import soundfile as sf
+    if format_ != "mp3":
+        sf.write(chemin, audio.T, sr, subtype="PCM_24" if format_ == "flac" else "FLOAT")
+        return
+    if sr not in (32000, 44100, 48000):     # the only rates MP3 has at this quality
+        import torch
+        import torchaudio
+        cible = 44100 if sr % 11025 == 0 else 48000
+        audio, sr = torchaudio.functional.resample(torch.from_numpy(audio), sr, cible).numpy(), cible
+    try:
+        f = sf.SoundFile(chemin, "w", sr, 2, format="MP3", subtype="MPEG_LAYER_III", compression_level=0.0, bitrate_mode="CONSTANT")
+    except TypeError:
+        raise Arret("Cette installation est trop ancienne pour écrire des MP3. Choisis FLAC ou WAV, ou réinstalle le modèle depuis les Réglages.")
+    with f:
+        for i in range(0, audio.shape[1], 1 << 16):
+            f.write(audio[:, i:i + (1 << 16)].T)
+
+
 def ecrire(dossier, affiche, pistes, sr, format_, reference):
-    """Write every stem; in FLAC, one common gain for the song so the balance between stems is kept.
+    """Write every stem; in FLAC and MP3, one common gain for the song so the balance between stems is kept.
     `affiche` is the same folder as the application knows it."""
     import numpy as np
-    import soundfile as sf
+    from concurrent.futures import ThreadPoolExecutor
     os.makedirs(dossier, exist_ok=True)
     crete = max(float(np.abs(a).max()) for a in pistes.values())
-    gain = 1.0 / crete if format_ == "flac" and crete > 1.0 else 1.0
+    # MP3 overshoots a little when decoded: leave it some room
+    plafond = {"flac": 1.0, "mp3": 0.97}.get(format_, math.inf)
+    gain = min(1.0, plafond / max(crete, 1e-12))
     if gain < 1.0:
         dire("info", texte=f"Niveau de toutes les pistes baissé de {-20 * math.log10(gain):.1f} dB pour éviter la saturation.")
     ref = float(np.sqrt(np.mean(np.square(reference, dtype=np.float64)))) + 1e-12
-    for nom, audio in pistes.items():
-        chemin = os.path.join(dossier, f"{nom}.{format_}")
-        sf.write(chemin, (audio * gain).T, sr, subtype="PCM_24" if format_ == "flac" else "FLOAT")
-        rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
-        dire("piste", nom=nom, chemin=affiche + f"{nom}.{format_}", niveau=round(20 * math.log10(rms / ref + 1e-6), 1))
+
+    def une(nom):
+        audio = pistes[nom]
+        encoder(os.path.join(dossier, f"{nom}.{format_}"), audio * gain, sr, format_)
+        return float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
+
+    # encoding MP3 is slow: several stems at once, but not so many that their copies fill the memory
+    with ThreadPoolExecutor(min(6, os.cpu_count() or 1) if format_ == "mp3" else 1) as equipe:
+        for nom, rms in zip(pistes, equipe.map(une, pistes)):
+            dire("piste", nom=nom, chemin=affiche + f"{nom}.{format_}", niveau=round(20 * math.log10(rms / ref + 1e-6), 1))
 
 
 class DeFormer:

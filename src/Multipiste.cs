@@ -119,7 +119,7 @@ class Multipiste : Panel
         horloge.Tick += (s, e) => Tic();
         bulle.SetToolTip(remettre, "Elles reviennent dans le mixage");
         Afficher();
-        message.Text = "Choisis une chanson déjà séparée, ou ouvre un dossier de pistes FLAC ou WAV.";
+        message.Text = "Choisis une chanson déjà séparée, ou ouvre un dossier de pistes FLAC, WAV ou MP3.";
     }
 
     // ---- the three views: tracks, map of the song, stage
@@ -199,7 +199,7 @@ class Multipiste : Panel
     static bool EstPiste(string f)
     {
         var x = Path.GetExtension(f).ToLowerInvariant();
-        return x == ".flac" || x == ".wav";
+        return x == ".flac" || x == ".wav" || x == ".mp3";
     }
 
     static string Titre(string dossier)
@@ -247,11 +247,11 @@ class Multipiste : Panel
 
     void ChoisirDossier()
     {
-        using (var d = new FolderBrowserDialog { Description = "Dossier contenant des pistes FLAC ou WAV" })
+        using (var d = new FolderBrowserDialog { Description = "Dossier contenant des pistes FLAC, WAV ou MP3" })
             if (d.ShowDialog(this) == DialogResult.OK)
             {
                 if (Contient(d.SelectedPath)) Ouvrir(d.SelectedPath);
-                else message.Text = "Ce dossier ne contient pas de pistes FLAC ou WAV.";
+                else message.Text = "Ce dossier ne contient pas de pistes FLAC, WAV ou MP3.";
             }
     }
 
@@ -288,7 +288,7 @@ class Multipiste : Panel
         {
             pistes = Directory.GetFiles(dossier).Where(EstPiste)
                 .Select(f => new { f, id = Path.GetFileNameWithoutExtension(f) })
-                .GroupBy(x => x.id).Select(x => x.First())      // same stem in FLAC and WAV: keep one
+                .GroupBy(x => x.id).Select(x => x.OrderByDescending(y => File.GetLastWriteTime(y.f)).First())      // same stem in several formats: keep the latest
                 .Select(x => new PisteAudio { Chemin = x.f, Id = x.id, Nom = Catalogue.Nom(x.id, deformer) })
                 .OrderBy(p => { int i = ids.IndexOf(p.Id); return i < 0 ? 999 : i; }).ThenBy(p => p.Nom).ToList();
         }

@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Séparateur de pistes")]
 [assembly: AssemblyProduct("Séparateur de pistes")]
 [assembly: AssemblyDescription("Interface pour DeFormer et MVSep Mega 53")]
-[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyVersion("1.8.0.0")]
 
 /// <summary>A stem the user can tick: the model's own name, and a French label.</summary>
 class Piste
@@ -519,7 +519,7 @@ class Fenetre : Form
     Process essai;
     readonly Label doublons = new Label { AutoSize = false, Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
     readonly TextBox sortie = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right };
-    readonly RadioButton rbFlac = new Choix { Text = "FLAC", AutoSize = true }, rbWav = new Choix { Text = "WAV 32 bits", AutoSize = true };
+    readonly RadioButton rbFlac = new Choix { Text = "FLAC", AutoSize = true }, rbWav = new Choix { Text = "WAV 32 bits", AutoSize = true }, rbMp3 = new Choix { Text = "MP3 320 kb/s", AutoSize = true };
     readonly Button go = new Button { Text = "Séparer", Dock = DockStyle.Fill, MinimumSize = new Size(150, 40) };
     readonly Barre barre = new Barre { Dock = DockStyle.Fill };
     readonly Label etat = new Label { AutoSize = false, Dock = DockStyle.Fill, Height = 24, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -536,6 +536,7 @@ class Fenetre : Form
     readonly Queue<Travail> file = new Queue<Travail>();
     List<string> aTraiter;
     string sortieChoisie, formatChoisi;
+    string FormatCoche { get { return rbWav.Checked ? "wav" : rbMp3.Checked ? "mp3" : "flac"; } }
     Process processus;
     Travail enCours;
     bool annule, remplit, fatal, finRecue, apercu;
@@ -681,7 +682,7 @@ class Fenetre : Form
         t3.Controls.Add(sortie, 1, 0);
         t3.Controls.Add(Bouton("Parcourir...", () => Parcourir(sortie)), 2, 0);
         t3.Controls.Add(new Label { Text = "Format :", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
-        t3.Controls.Add(Rangee(rbFlac, rbWav), 1, 1);
+        t3.Controls.Add(Rangee(rbFlac, rbWav, rbMp3), 1, 1);
         btApercu = Bouton("Aperçu 20 s", () => Demarrer(true));
         btApercu.Margin = new Padding(3, 1, 3, 1);
         btApercu.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -695,7 +696,8 @@ class Fenetre : Form
         t3.SetColumnSpan(etat, 2);
         go.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
         go.Click += (s, e) => { if (processus == null) Demarrer(false); else Annuler(); };
-        bulle.SetToolTip(rbFlac, "24 bits, fichiers plus légers");
+        bulle.SetToolTip(rbFlac, "24 bits, sans perte, plus léger que le WAV");
+        bulle.SetToolTip(rbMp3, "Les fichiers les plus légers, pratiques à partager. Légère perte de qualité");
         bulle.SetToolTip(rbWav, "Fichiers plus lourds, compatibles avec tous les logiciels audio");
         g3.Controls.Add(t3);
 
@@ -1026,8 +1028,9 @@ class Fenetre : Form
             var parent = pres != "" && !Wsl.Est(pres) ? Path.GetDirectoryName(pres.TrimEnd('\\', '/')) : null;
             sortie.Text = Path.Combine(parent ?? Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "Pistes séparées");
         }
-        rbFlac.Checked = reglages.Format != "wav";
-        rbWav.Checked = !rbFlac.Checked;
+        rbWav.Checked = reglages.Format == "wav";
+        rbMp3.Checked = reglages.Format == "mp3";
+        rbFlac.Checked = !rbWav.Checked && !rbMp3.Checked;
         cbDeFormer.Checked = reglages.DeFormer;
         cbMega.Checked = reglages.Mega;
         cbMaj.Checked = reglages.MajAuto;
@@ -1254,7 +1257,7 @@ class Fenetre : Form
         reglages.DossierDeFormer = dosDeFormer.Text;
         reglages.DossierMega = dosMega.Text;
         reglages.Sortie = sortie.Text;
-        reglages.Format = rbWav.Checked ? "wav" : "flac";
+        reglages.Format = FormatCoche;
         reglages.DeFormer = cbDeFormer.Checked;
         reglages.Mega = cbMega.Checked;
         reglages.MajAuto = cbMaj.Checked;
@@ -1360,7 +1363,7 @@ class Fenetre : Form
         multipiste.Liberer();       // its files may be overwritten
         aTraiter = fichiers.Items.Cast<string>().ToList();
         sortieChoisie = sortie.Text;
-        formatChoisi = rbWav.Checked ? "wav" : "flac";
+        formatChoisi = FormatCoche;
         apercu = extrait;
         dernierDossier = null;
         nbTravaux = file.Count;
