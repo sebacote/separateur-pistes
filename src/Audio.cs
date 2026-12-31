@@ -687,7 +687,7 @@ class Mixeur : IDisposable
     }
 
     /// <summary>Write the current mix as a 24-bit WAV; lowered just enough when it would clip.</summary>
-    public float Exporter(string chemin, Action<double> avance, Func<bool> annule)
+    public float Exporter(string chemin, Action<double> avance, Func<bool> annule, float plafond = 1f)
     {
         float crete = 0f, gain = 1f;
         double tempo = Tempo, hauteur = Hauteur;
@@ -705,7 +705,7 @@ class Mixeur : IDisposable
             {
                 if (passe == 1)
                 {
-                    if (crete > 1f) gain = 0.999f / crete;
+                    if (crete > plafond) gain = 0.999f * plafond / crete;
                     w = new BinaryWriter(new BufferedStream(File.Create(chemin), 1 << 18));
                     uint taille = (uint)Math.Min(uint.MaxValue - 36, trames * 6);
                     w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + taille); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));

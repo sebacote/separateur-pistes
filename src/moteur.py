@@ -207,22 +207,41 @@ def lire(chemin, ffmpeg):
     return (np.concatenate([x, x]) if x.shape[0] == 1 else x[:2]), int(sr)
 
 
+TAUX_MP3 = 32000, 44100, 48000      # the only rates MP3 has at this quality
+
+
+def ouvrir_mp3(chemin, sr):
+    import soundfile as sf
+    try:
+        return sf.SoundFile(chemin, "w", sr, 2, format="MP3", subtype="MPEG_LAYER_III", compression_level=0.0, bitrate_mode="CONSTANT")
+    except TypeError:
+        raise Arret("Cette installation est trop ancienne pour écrire des MP3. Choisis un autre format, ou réinstalle le modèle depuis les Réglages.")
+
+
+def convertir(source, cible):
+    """The exported mix, from WAV to MP3, without holding it whole in memory."""
+    import soundfile as sf
+    with sf.SoundFile(source) as f:
+        if f.samplerate not in TAUX_MP3:
+            encoder(cible, f.read(dtype="float32", always_2d=True).T, f.samplerate, "mp3")
+            return
+        with ouvrir_mp3(cible, f.samplerate) as g:
+            for bloc in f.blocks(1 << 16, dtype="float32", always_2d=True):
+                g.write(bloc)
+
+
 def encoder(chemin, audio, sr, format_):
     """One stem [2, N] -> file. FLAC in 24 bits, WAV in 32-bit float, MP3 at 320 kb/s."""
     import soundfile as sf
     if format_ != "mp3":
         sf.write(chemin, audio.T, sr, subtype="PCM_24" if format_ == "flac" else "FLOAT")
         return
-    if sr not in (32000, 44100, 48000):     # the only rates MP3 has at this quality
+    if sr not in TAUX_MP3:
         import torch
         import torchaudio
         cible = 44100 if sr % 11025 == 0 else 48000
         audio, sr = torchaudio.functional.resample(torch.from_numpy(audio), sr, cible).numpy(), cible
-    try:
-        f = sf.SoundFile(chemin, "w", sr, 2, format="MP3", subtype="MPEG_LAYER_III", compression_level=0.0, bitrate_mode="CONSTANT")
-    except TypeError:
-        raise Arret("Cette installation est trop ancienne pour écrire des MP3. Choisis FLAC ou WAV, ou réinstalle le modèle depuis les Réglages.")
-    with f:
+    with ouvrir_mp3(chemin, sr) as f:
         for i in range(0, audio.shape[1], 1 << 16):
             f.write(audio[:, i:i + (1 << 16)].T)
 
@@ -384,6 +403,11 @@ def main():
     wsl = tache.get("wsl")
     if wsl:
         veiller()
+    if tache["type"] == "mp3":
+        ici = os.path.dirname(os.path.abspath(sys.argv[1]))
+        convertir(os.path.join(ici, tache["source"]), os.path.join(ici, tache["cible"]))
+        dire("fin")
+        return
     dire("etat", texte="Chargement du modèle...")
     device = choisir_appareil(wsl)
     if tache["type"] == "controle":

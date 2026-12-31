@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Séparateur de pistes")]
 [assembly: AssemblyProduct("Séparateur de pistes")]
 [assembly: AssemblyDescription("Interface pour DeFormer et MVSep Mega 53")]
-[assembly: AssemblyVersion("1.8.0.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
 
 /// <summary>A stem the user can tick: the model's own name, and a French label.</summary>
 class Piste
@@ -572,7 +572,7 @@ class Fenetre : Form
         StartPosition = FormStartPosition.CenterScreen;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-        multipiste = new Multipiste(() => new[] { sortie.Text, Path.Combine(dosMega.Text, "sortie"), Path.Combine(dosDeFormer.Text, "separated") }.Where(d => !Wsl.Est(d)), Bouton);
+        multipiste = new Multipiste(() => new[] { sortie.Text, Path.Combine(dosMega.Text, "sortie"), Path.Combine(dosDeFormer.Text, "separated") }.Where(d => !Wsl.Est(d)), Bouton, () => new EncodeurMp3(dosDeFormer.Text, dosMega.Text, x => Poster(() => Noter(x))));
         onglets.Change += () => { if (onglets.SelectedIndex == PageMultipiste) multipiste.Entrer(); else multipiste.Arreter(); };
         onglets.Ajouter(OngletSeparer());
         onglets.Ajouter(OngletResultats());
@@ -1378,7 +1378,7 @@ class Fenetre : Form
 
     static readonly object verrouMoteur = new object();
 
-    static void ExtraireMoteur()
+    internal static void ExtraireMoteur()
     {
         lock (verrouMoteur)
         {
@@ -1389,7 +1389,7 @@ class Fenetre : Form
         }
     }
 
-    static ProcessStartInfo Commande(Installation inst, string json)
+    internal static ProcessStartInfo Commande(Installation inst, string json)
     {
         // inside WSL the engine starts in the current Windows folder, so plain file names are enough
         var p = inst.DansWsl
@@ -1403,7 +1403,7 @@ class Fenetre : Form
     }
 
     /// <summary>Stop the engine. Killing wsl.exe would leave it running in Linux: there, closing its input makes it quit.</summary>
-    static void Tuer(Process p)
+    internal static void Tuer(Process p)
     {
         try
         {
@@ -1414,7 +1414,7 @@ class Fenetre : Form
         catch { }
     }
 
-    static string DossierMoteur { get { return Path.Combine(Reglages.Dossier, "moteur"); } }
+    internal static string DossierMoteur { get { return Path.Combine(Reglages.Dossier, "moteur"); } }
 
     bool Planifier(string type, string titre, Installation inst, List<string> pistes)
     {

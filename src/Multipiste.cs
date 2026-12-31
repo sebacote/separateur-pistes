@@ -57,11 +57,14 @@ class Multipiste : Panel
     List<PisteAudio> toutes = new List<PisteAudio>();
     Mixeur mixeur;
     volatile int generation;            // changes each time another song is opened
+    readonly Func<EncodeurMp3> encodeur;
+    int formatExport = 1;           // last choice in the export window: 1 WAV, 2 MP3
     volatile bool annuleExport;
     bool export, enCharge;
 
-    public Multipiste(Func<IEnumerable<string>> racines, Func<string, Action, Button> bouton)
+    public Multipiste(Func<IEnumerable<string>> racines, Func<string, Action, Button> bouton, Func<EncodeurMp3> encodeur)
     {
+        this.encodeur = encodeur;
         this.racines = racines;
         Text = "Multipiste";
         Padding = new Padding(8);
@@ -451,12 +454,22 @@ class Multipiste : Panel
         Arreter();
         var dossier = Path.GetDirectoryName(toutes[0].Chemin);
         string chemin;
-        using (var d = new SaveFileDialog { Filter = "WAV 24 bits|*.wav", FileName = Titre(dossier).Split(new[] { "  (" }, StringSplitOptions.None)[0] + " - mixage.wav" })
+        using (var d = new SaveFileDialog { Filter = "WAV 24 bits (*.wav)|*.wav|MP3 320 kb/s (*.mp3)|*.mp3", FilterIndex = formatExport, DefaultExt = formatExport == 2 ? "mp3" : "wav", FileName = Titre(dossier).Split(new[] { "  (" }, StringSplitOptions.None)[0] + (formatExport == 2 ? " - mixage.mp3" : " - mixage.wav") })
         {
             var parent = Directory.GetParent(dossier);
             if (parent != null) d.InitialDirectory = parent.FullName;
             if (d.ShowDialog(this) != DialogResult.OK) return;
             chemin = d.FileName;
+            // the list decides when it was changed or when the name has no known extension; otherwise the name typed does
+            var types = new[] { ".wav", ".mp3" };
+            int tape = Array.IndexOf(types, Path.GetExtension(chemin).ToLowerInvariant()) + 1;
+            int choix = tape == 0 || tape == formatExport ? d.FilterIndex : tape;
+            formatExport = choix;
+            if (tape != choix)
+            {
+                chemin = (tape == 0 ? chemin : chemin.Substring(0, chemin.Length - 4)) + types[choix - 1];
+                if (File.Exists(chemin) && MessageBox.Show(this, Path.GetFileName(chemin) + " existe déjà. Le remplacer ?", "Exporter le mixage", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            }
         }
         ExporterVers(chemin);
     }
@@ -469,17 +482,25 @@ class Multipiste : Panel
         vue.Enabled = carte.Enabled = scene.Enabled = cbScene.Enabled = chansons.Enabled = masquer.Enabled = false;
         Afficher();
         var m = mixeur;
+        var mp3 = chemin.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ? encodeur() : null;
         ThreadPool.QueueUserWorkItem(_ =>
         {
             string resultat;
             int dernier = -1;
             try
             {
-                float gain = m.Exporter(chemin, f => { int k = (int)(100 * f); if (k != dernier) { dernier = k; Poster(() => { if (export) message.Text = "Export du mixage : " + k + " %"; }); } }, () => annuleExport);
+                if (mp3 != null) mp3.Preparer();
+                float gain = m.Exporter(mp3 == null ? chemin : mp3.Wav, f => { int k = (int)(100 * f); if (k != dernier) { dernier = k; Poster(() => { if (export) message.Text = "Export du mixage : " + k + " %"; }); } }, () => annuleExport, mp3 == null ? 1f : 0.97f);     // MP3 overshoots a little when decoded
+                if (mp3 != null)
+                {
+                    Poster(() => { if (export) message.Text = "Encodage en MP3..."; });
+                    mp3.Encoder(chemin, () => annuleExport);
+                }
                 resultat = "Mixage exporté : " + chemin + (gain < 1f ? "  (baissé de " + (-20 * Math.Log10(gain)).ToString("0.0") + " dB pour éviter la saturation)" : "");
             }
-            catch (OperationCanceledException) { resultat = "Export annulé."; Effacer(chemin); }
+            catch (OperationCanceledException) { resultat = "Export annulé."; if (mp3 == null) Effacer(chemin); }
             catch (Exception e) { resultat = "Export impossible : " + e.Message; }
+            finally { if (mp3 != null) mp3.Nettoyer(); }
             Poster(() =>
             {
                 export = false;

@@ -90,6 +90,8 @@ Les pistes s'écrivent dans l'un de ces formats, que le multipiste relit tous :
 
 Dans la carte (sur un nom) et sur la scène : clic pour muet, clic droit pour solo. Partout : Espace pour lecture ou pause, Début, et ← → pour 5 secondes.
 
+**Exporter le mixage** écrit un WAV 24 bits ou un MP3 320 kb/s, selon le type choisi dans la fenêtre d'enregistrement. Le MP3 demande un modèle installé, car il fournit l'encodeur.
+
 ### Tempo et hauteur
 
 Sous les boutons de lecture, deux réglettes agissent pendant l'écoute, et l'export en tient compte :
@@ -132,6 +134,7 @@ Aucun outil à installer : lancer `compiler.cmd`, qui utilise le compilateur C# 
 | `src/Voyant.cs` | Voyant et jauges : carte graphique ou processeur |
 | `src/Grille.cs` | Cases à cocher des pistes |
 | `src/Multipiste.cs`, `src/VuePistes.cs` | Page Multipiste et son affichage |
+| `src/EncodeurMp3.cs` | Export du mixage en MP3, avec l'encodeur d'un modèle installé |
 | `src/Mp3.cs` | Lecture MP3, d'après minimp3 de lieff (domaine public, CC0) |
 | `src/Audio.cs` | Lecture FLAC et WAV, mixage, sortie audio, export |
 | `src/Tempo.cs`, `src/Reglette.cs` | Tempo et hauteur en temps réel (vocodeur de phase) et leurs réglettes |
